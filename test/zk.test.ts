@@ -3597,6 +3597,58 @@ describe('只读视图', () => {
     }
   })
 
+  test('随机：302 到一篇活笔记、归档不参与、空库给提示', async () => {
+    const paths = await import('../src/config/paths.ts')
+    const before = fs.readFileSync(paths.CFG_FILE, 'utf8')
+    const nb = path.join(home, 'readonly-random')
+    const routes = new Map<string, (req: never, res: never) => unknown>()
+    readonlyFeature.registerReadOnly({ route: (p, h) => routes.set(p, h) })
+    const call = async (pathname: string, req: Record<string, unknown>): Promise<FakeRes> => {
+      const handler = routes.get(pathname)
+      expect(handler).toBeTruthy()
+      const res = makeRes()
+      await handler!(req as never, res as never)
+      return res
+    }
+    const random = (): Promise<FakeRes> => call('/dsh-zdiary-kit/view', makeReq('/dsh-zdiary-kit/view?p=random'))
+
+    try {
+      store.writeConfig({ notebooks: { default: { path: nb, structure: 'flat' } }, zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal', defaultTags: [] })
+      const cfg = store.config()
+      await notebookLib.ensureNotebook(cfg)
+
+      // 导航栏入口：随机是页面级功能，不能只有知道查询串的人能用
+      const home = await call('/dsh-zdiary-kit/view', makeReq('/dsh-zdiary-kit/view'))
+      expect(home.body).toContain('?p=random')
+
+      // 空库：给提示、不 302 到不存在的路径
+      const empty = await random()
+      expect(empty.statusCode).toBe(200)
+      expect(empty.body).toContain('没有可随机的活笔记')
+      expect(empty.headers['location']).toBeUndefined()
+
+      const alive = await zk.createNote(cfg, { title: '随机活笔记', content: '活着' })
+      const dead = await zk.createNote(cfg, { title: '随机旧结论', content: '旧的' })
+      await zk.supersedeNote(cfg, { path: dead.path, dryRun: false })
+
+      // 归档默认被 scanNotes 的 -x 排除：抽多次只会落到唯一那篇活笔记上
+      // （抽 16 次：如果归档也参与，全落活笔记的概率是 2^-16，不会偶发才绿）
+      for (let i = 0; i < 16; i++) {
+        const picked = await random()
+        expect(picked.statusCode).toBe(302)
+        const target = new URL(String(picked.headers['location']), 'http://127.0.0.1')
+        expect(target.pathname).toBe('/dsh-zdiary-kit/view')
+        expect(target.searchParams.get('p')).toBe('note')
+        expect(target.searchParams.get('path')).toBe(alive.path)
+        // 安全头跟其它只读响应同一套（guard 统一上）
+        expect(String(picked.headers['cache-control'])).toBe('no-store')
+      }
+    } finally {
+      fs.writeFileSync(paths.CFG_FILE, before)
+      fs.rmSync(nb, { recursive: true, force: true })
+    }
+  })
+
   test('结构可读：type / status 徽标、标签页过滤、归档旧结论可见、详情页出链', async () => {
     const paths = await import('../src/config/paths.ts')
     const before = fs.readFileSync(paths.CFG_FILE, 'utf8')

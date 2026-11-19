@@ -551,6 +551,22 @@ async function handleTag(res: ServerResponse, cfg: Config, tag: string, type: st
   sendHtml(res, 200, shell(cfg, `#${tag}`, body))
 }
 
+/**
+ * 随机一篇：交给 zk 的 `--sort random --limit 1` —— 不把全库拉进内存再抽签，
+ * 10k 库也只有一次子进程。归档由 scanNotes 默认的 `-x` 排除：随机推的是活笔记。
+ * 302 到笔记页：地址栏落到真实路径，收藏 / 分享拿到的是一篇具体笔记，不是「再抽一次」。
+ */
+async function handleRandom(res: ServerResponse, cfg: Config): Promise<void> {
+  const [picked] = (await scanNotes(cfg, { limit: 1, sort: 'random' })).notes
+  if (!picked) {
+    noticePage(res, cfg, '随机', '没有可随机的活笔记（库里还没有笔记，或都进了归档）。')
+    return
+  }
+  res.statusCode = 302
+  res.setHeader('location', noteHref(picked.path))
+  res.end()
+}
+
 interface LoadedNote {
   doc: NoteDoc
   rel: string
@@ -705,6 +721,7 @@ async function handleView(req: IncomingMessage, res: ServerResponse): Promise<vo
   try {
     if (p === 'note') return await handleNote(res, st.cfg, (url.searchParams.get('path') ?? '').trim())
     if (p === 'memory') return await handleMemory(res, st.cfg)
+    if (p === 'random') return await handleRandom(res, st.cfg)
     if (p === 'tags') return await handleTags(res, st.cfg, type, status)
     if (p === 'tag') return await handleTag(res, st.cfg, tag, type, status)
     if (q) return await handleSearch(res, st.cfg, q)
