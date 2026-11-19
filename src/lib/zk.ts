@@ -93,7 +93,9 @@ export interface SearchOptions {
 
 const SORT_TERMS: Record<string, string> = {
   'created-desc': 'created-',
-  'created-asc': 'created',
+  // zk 的 -/+ 后缀是「钉死方向」不是反转（NoteSorterFromString）：created / modified 默认就是降序，
+  // 所以 `created` 与 `created-` 同序 —— 升序必须显式给 `created+`，否则 asc / desc 结果完全一样。
+  'created-asc': 'created+',
   'modified-desc': 'modified-',
   'title-asc': 'title',
   // 只给只读视图的「随机」用：工具层不暴露随机排序（同样的调用两次结果不同，不适合当检索参数）

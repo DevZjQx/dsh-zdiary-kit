@@ -5443,6 +5443,37 @@ describe('R1 / R2 / R3 / R7：检索召回质量', () => {
     }
   })
 
+  it('sort：created-asc 与 created-desc 必须方向相反（zk 的 - 后缀是钉死降序，升序要 created+）', async () => {
+    const { c, dir } = await setup('nb-sort-direction')
+    try {
+      write(c, 'old.md', '2020-01-01', '# 旧\n\n内容\n')
+      write(c, 'mid.md', '2022-06-15', '# 中\n\n内容\n')
+      write(c, 'new.md', '2025-01-01', '# 新\n\n内容\n')
+      await zk.indexNotebook(c)
+
+      const stamps = (r: { notes: Array<{ created: string }> }) => r.notes.map((n) => n.created)
+      const desc = await zk.searchNotesDetailed(c, { sort: 'created-desc', limit: 10 })
+      const asc = await zk.searchNotesDetailed(c, { sort: 'created-asc', limit: 10 })
+      expect(desc.notes).toHaveLength(3)
+      expect(asc.notes).toHaveLength(3)
+      // 老 bug：zk 里 `created` 与 `created-` 都是降序，created-asc 曾与 created-desc 同序
+      expect(stamps(asc)).toEqual([...stamps(desc)].reverse())
+      for (let i = 1; i < asc.notes.length; i += 1) {
+        expect(String(stamps(asc)[i - 1]) <= String(stamps(asc)[i])).toBe(true)
+      }
+
+      // 工具层同吃这份修正：zk_query 两个显式方向给出相反顺序
+      const query = toolsFeature.buildTools(() => dir).find((d) => d.name === 'zk_query')!
+      const env = { signal: AbortSignal.timeout(30_000) }
+      const viaToolAsc = await query.execute({ sort: 'created-asc', limit: 10 }, env) as { notes: Array<{ created: string }> }
+      const viaToolDesc = await query.execute({ sort: 'created-desc', limit: 10 }, env) as { notes: Array<{ created: string }> }
+      expect(viaToolAsc.notes).toHaveLength(3)
+      expect(stamps(viaToolAsc)).toEqual([...stamps(viaToolDesc)].reverse())
+    } finally {
+      restore()
+    }
+  })
+
   it('R2：snippet 定位深处命中；total 只在 complete 时给；words 透出且不越 schema', async () => {
     const { c, dir } = await setup('nb-r2-snippet')
     try {
