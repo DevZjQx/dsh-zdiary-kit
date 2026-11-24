@@ -912,6 +912,8 @@ export function buildTools(workspaceOf: WorkspaceOf = () => processWorkspace()):
           sort: S.enum('排序方式；有 query 默认 relevance（按 FTS 相关性），无 query 回退 created-desc',
             ['relevance', 'created-desc', 'created-asc', 'modified-desc', 'title-asc']),
           budget: S.num('装配词数预算（默认 500，范围 1-5000；中文 2 字 1 词）'),
+          fit: S.enum('预算放不下时怎么办：whole 整条丢弃（缺省，与旧版一致）；degrade 先降到索引行（· 标题 — 前 40 词 · 路径）再试一次，降级数见 degraded',
+            ['whole', 'degrade']),
         },
         additionalProperties: false,
       },
@@ -933,6 +935,8 @@ export function buildTools(workspaceOf: WorkspaceOf = () => processWorkspace()):
               summary: { type: 'string' },
               included: { type: 'boolean' },
               reason: { type: 'string', enum: ['included', 'duplicate', 'empty', 'over-budget'] },
+              /** 仅 fit=degrade 出现：这条以哪档分辨率装进正文（duplicate / empty / over-budget 不给） */
+              resolution: { type: 'string', enum: ['detail', 'line'] },
             }, ['title', 'path', 'absPath', 'included', 'reason']),
           },
           /** R9：与 zk_search / zk_query 共用同一份计算（没有就是空数组，不另算） */
@@ -944,6 +948,8 @@ export function buildTools(workspaceOf: WorkspaceOf = () => processWorkspace()):
           /** 死胡同探针：归档里同名的废弃结论 */
           counterEntries: { type: 'array', items: COUNTER_ENTRY },
           counterEntriesTruncated: { type: 'boolean' },
+          /** 仅 fit=degrade 出现：以 line 档装配的条数（降级是显式状态，不是静默截断） */
+          degraded: { type: 'number' },
         }, ['notebook', 'text', 'used', 'budget', 'completeness', 'hasMore', 'notes',
           'entryPoints', 'entryPointsTruncated', 'counterEntries', 'counterEntriesTruncated']),
       },
@@ -965,6 +971,8 @@ export function buildTools(workspaceOf: WorkspaceOf = () => processWorkspace()):
           limit: args.limit === undefined ? undefined : Number(args.limit),
           sort: args.sort ? String(args.sort) : undefined,
           budget: args.budget === undefined ? undefined : Number(args.budget),
+          // whole 是缺省行为，不传等价于传 whole；只有 degrade 需要透传
+          fit: args.fit === 'degrade' ? 'degrade' : undefined,
         }, env.signal)
         return { notebook: cfg.notebook, ...r }
       },
@@ -993,6 +1001,9 @@ export function buildTools(workspaceOf: WorkspaceOf = () => processWorkspace()):
           : v.hasMore ? '⚠️ 还有更多匹配没返回；要提高 limit 或缩小过滤范围' : ''
         if (tail) lines.push(tail)
         if (counters) lines.push(counters.trimStart())
+        // 降级是显式状态，不是静默截断：degrade 模式下有 line 档条目时，文末明说，并指回 read
+        // （degraded 只在 degrade 模式出现，这里不靠嗅探 args 反推）
+        if (v.degraded) lines.push(`${v.degraded} 条只列了索引行（resolution=line），全文用原生 read 取回`)
         return text(lines.join('\n'))
       },
     }),

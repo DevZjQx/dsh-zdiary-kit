@@ -5654,6 +5654,109 @@ describe('R4：召回装配层', () => {
     }
   })
 
+  it('fit=degrade：detail 放不下先降 line 档（按词截 40 词），used <= budget、degraded 明说', async () => {
+    const { c, dir } = await setup('nb-r4-degrade')
+    try {
+      // 四条同 type（单组 → round-robin 保持检索顺序）；每条 `## Summary` 240 个 CJK 字 = 120 词，
+      // detail 条目 ≈130 词：三条后 used≈390，丁的 detail 放不进剩余 ≈110 词，line 档（≈50 词）放得下
+      const sent = '记忆系统正文' // 6 个 CJK 字 = 3 词
+      write(c, '记忆甲.md', '2024-01-01', `# 记忆甲\n\n## Summary\n\n${sent.repeat(40)}\n`)
+      write(c, '记忆乙.md', '2024-01-02', `# 记忆乙\n\n## Summary\n\n${sent.repeat(40)}\n`)
+      write(c, '记忆丙.md', '2024-01-03', `# 记忆丙\n\n## Summary\n\n${sent.repeat(40)}\n`)
+      // 丁：前 80 字（=40 词）是 line 档该留的部分，后面是截断后不该出现的哨兵句
+      const dHead = '记忆系统正文甲乙丙丁'.repeat(8)
+      const dTail = '结尾哨兵句'.repeat(32)
+      write(c, '记忆丁.md', '2024-01-04', `# 记忆丁\n\n## Summary\n\n${dHead + dTail}\n`)
+      await zk.indexNotebook(c)
+
+      const tool = toolsFeature.buildTools(() => dir).find((d) => d.name === 'zk_recall')!
+      const env = { signal: AbortSignal.timeout(30_000) }
+      const out = await tool.execute({ sort: 'created-asc', budget: 500, limit: 10, fit: 'degrade' }, env) as Record<string, unknown>
+      expect(Number(out.used)).toBeLessThanOrEqual(Number(out.budget))
+      expect(Number(out.used)).toBe(memory.countWords(String(out.text)))
+      expect(out.degraded).toBe(1)
+      const notes = out.notes as Array<Record<string, unknown>>
+      const byPath = (p: string) => notes.find((n) => n.path === p)!
+      // detail 放不下的那条以 line 档在场；装得下的仍是 detail
+      expect(byPath('notes/记忆丁.md').resolution).toBe('line')
+      expect(byPath('notes/记忆丁.md').included).toBe(true)
+      for (const p of ['notes/记忆甲.md', 'notes/记忆乙.md', 'notes/记忆丙.md']) expect(byPath(p).resolution).toBe('detail')
+      // resolution 只给 reason='included' 的条目
+      for (const n of notes) if (n.reason !== 'included') expect('resolution' in n).toBe(false)
+      // 索引行格式：· 标题 — detail 前 40 词 · absPath；按词截断，哨兵句不出现
+      const dAbs = path.join(dir, 'notes', '记忆丁.md')
+      expect(String(out.text)).toContain(`· 记忆丁 — ${dHead} · ${dAbs}`)
+      expect(String(out.text)).not.toContain('结尾哨兵句')
+      // render 文末明说降级并指回 read —— 降级是显式状态，不是静默截断
+      const rendered = tool.output.render({ sort: 'created-asc', budget: 500, fit: 'degrade' }, out)[0]!.text
+      expect(rendered).toContain('resolution=line')
+      expect(rendered).toContain('read')
+    } finally {
+      restore()
+    }
+  })
+
+  it('fit 缺省（whole）：text 与旧算法逐字节一致，结果无 resolution / degraded 键', async () => {
+    const { c, dir } = await setup('nb-r4-whole')
+    try {
+      const sent = '记忆系统正文'
+      write(c, 'a.md', '2024-01-01', `# 记忆甲\n\n## Summary\n\n${sent.repeat(40)}\n`)
+      write(c, 'b.md', '2024-01-02', `# 记忆乙\n\n## Summary\n\n${sent.repeat(40)}\n`)
+      await zk.indexNotebook(c)
+
+      const tool = toolsFeature.buildTools(() => dir).find((d) => d.name === 'zk_recall')!
+      const env = { signal: AbortSignal.timeout(30_000) }
+      const out = await tool.execute({ sort: 'created-asc', budget: 500, limit: 10 }, env) as Record<string, unknown>
+
+      // 手算旧算法期望串：单组 → 检索顺序即装配顺序，整条试算、放不下整条丢弃
+      const recs = (await zk.searchNotesDetailed(c, { sort: 'created-asc', limit: 10, status: ['active'] })).notes
+      let expected = ''
+      let index = 0
+      for (const n of recs) {
+        const badges = [n.type, ...n.tags.map((t) => '#' + t)].filter(Boolean)
+        const meta = [n.absPath || n.path, `全文 ${n.words} 词`, ...badges].filter(Boolean).join(' · ')
+        const detail = n.summary || (n.snippet && n.snippet !== n.lead ? n.snippet : (n.lead ?? ''))
+        const entry = `## ${index + 1}. ${n.title || n.path}\n${meta}${detail ? '\n\n' + detail : ''}`
+        const candidate = expected ? expected + '\n\n' + entry : entry
+        if (memory.countWords(candidate) > 500) break
+        expected = candidate
+        index += 1
+      }
+      expect(String(out.text)).toBe(expected)
+      // 缺省不得出现 degrade 模式的新键（无损 JSON 与旧输出一致）
+      expect('degraded' in out).toBe(false)
+      for (const n of out.notes as Array<Record<string, unknown>>) expect('resolution' in n).toBe(false)
+      expect(lossyPaths(out)).toEqual([])
+      expect(undeclaredKeys(out, tool.output.schema)).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+
+  it('fit=degrade：输出无损 —— undeclaredKeys 为空数组，undefined 不混进 JSON', async () => {
+    const { c, dir } = await setup('nb-r4-degrade-schema')
+    try {
+      const sent = '记忆系统正文'
+      write(c, 'a.md', '2024-01-01', `# 记忆甲\n\n## Summary\n\n${sent.repeat(40)}\n`)
+      write(c, 'b.md', '2024-01-02', `# 记忆乙\n\n## Summary\n\n${sent.repeat(40)}\n`)
+      write(c, 'c.md', '2024-01-03', `# 记忆丙\n\n## Summary\n\n${sent.repeat(40)}\n`)
+      write(c, 'd.md', '2024-01-04', `# 记忆丁\n\n## Summary\n\n${'记忆系统正文甲乙丙丁'.repeat(8)}${'结尾哨兵句'.repeat(32)}\n`)
+      await zk.indexNotebook(c)
+
+      const tool = toolsFeature.buildTools(() => dir).find((d) => d.name === 'zk_recall')!
+      const env = { signal: AbortSignal.timeout(30_000) }
+      const out = await tool.execute({ sort: 'created-asc', budget: 500, limit: 10, fit: 'degrade' }, env) as Record<string, unknown>
+      expect(undeclaredKeys(out, tool.output.schema)).toEqual([])
+      expect(lossyPaths(out)).toEqual([])
+      // whole 同样无损：新字段是可选的，缺省不出现也不报未声明
+      const whole = await tool.execute({ sort: 'created-asc', budget: 500, limit: 10 }, env) as Record<string, unknown>
+      expect(undeclaredKeys(whole, tool.output.schema)).toEqual([])
+      expect(lossyPaths(whole)).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+
   it('不读全文 / 不新增 zk 进程；budget 夹紧；used 与 countWords(text) 一致', async () => {
     const { c } = await setup('nb-r4-cost')
     try {

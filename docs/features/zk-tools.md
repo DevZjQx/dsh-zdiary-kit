@@ -372,6 +372,13 @@ flat（没有 `## Events`）要求 `## HH:MM`，顺序检查跨全文。时间�
   render 读这个字段（`lib/entry-points.ts` 的 `entryPointLines` 与 `zk-kit search` / `zk-kit recall` 共用一份措辞）：
   `false` 时在正文外补列 —— 不从 `text` 里嗅字符串，笔记正文里也可能出现同样的字。
   命中却全被预算挡下时，CLI 明说「放不进 N 词预算」，不再打印「没有匹配的笔记」。
+- **两级装配（`fit: 'degrade'`）.** 缺省 `fit: 'whole'` 整条丢弃，输出与旧版逐字节一致；`fit: 'degrade'` 时每条候选两档分辨率：
+  `detail`（现状全档）放不下先降 `line` 档（`· 标题 — detail 前 40 词 · absPath`，40 词按 `countWords` 口径按词截断，
+  detail 与 `detailOf` 同源：summary 优先、退回 snippet/lead）再试一次，line 也放不下才记 `over-budget`；
+  round-robin 分组轮转与入口块落位不变。结果多 `notes[].resolution`（只给 `included` 条目）与顶层 `degraded`（line 档条数），
+  **只在 degrade 模式出现**（whole 模式整个键不出现，无损 JSON 与旧输出一致）；render / CLI 文末明说
+  「N 条只列了索引行（resolution=line），全文用原生 read 取回」—— 降级是显式状态，不是静默截断。
+  命令行 `zk-kit recall --fit degrade` 与工具同口径。
 
 **一跳入口（R8）.** 新增只读 `zk_walk`（`lib/zk.ts` 的 `walkFrom`）：从一篇种子出发走一跳，补上「沿链接走」的入口。
 - **种子解析**：路径（相对 / 绝对 / `[[路径]]`）只看磁盘，**0 个子进程**；标题 / `[[标题]]` / `[[id]]` 走一次

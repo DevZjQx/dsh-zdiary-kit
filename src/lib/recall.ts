@@ -3,7 +3,9 @@
  *
  * 检索（R1–R3）之后按词数预算把命中笔记拼成一段可直接读的上下文：
  * 只做机械装配，不读全文、不做语义判断 / LLM rerank、不跨回合 dedup、不新增 zk 进程。
- * 预算放不下就整条丢弃（不切半句），检索侧的三态一并透出，免得「装配过的」被当成「全部命中」。
+ * 预算放不下就整条丢弃（不切半句）；`fit: 'degrade'` 时先降到索引行档再试一次，
+ * 降级是显式状态（resolution / degraded），不是静默截断。检索侧的三态一并透出，
+ * 免得「装配过的」被当成「全部命中」。
  */
 import type { Config } from '../config/store.ts'
 import { countWords } from './memory.ts'
@@ -19,6 +21,8 @@ import type { Completeness, NoteRecord, SearchOptions } from './zk.ts'
 export interface RecallOptions extends SearchOptions {
   /** 词数预算（countWords 口径：CJK 2 字 1 词）；缺省 500，夹紧到 1–5000 */
   budget?: number
+  /** 预算放不下时的档位：`whole` 整条丢弃（缺省，输出与旧版逐字节一致）；`degrade` 先降到索引行档再试一次 */
+  fit?: 'whole' | 'degrade'
 }
 
 export type RecallReason = 'included' | 'duplicate' | 'empty' | 'over-budget'
@@ -31,6 +35,8 @@ export interface RecallNote {
   summary: string
   included: boolean
   reason: RecallReason
+  /** 仅 `fit: 'degrade'` 出现：这条以哪档分辨率装进正文（duplicate / empty / over-budget 不给） */
+  resolution?: 'detail' | 'line'
 }
 
 export interface RecallResult {
@@ -54,12 +60,47 @@ export interface RecallResult {
   counterEntries: CounterEntry[]
   /** true = 归档扫描触到上限，只看了前 N 篇（没看全 ≠ 没有） */
   counterEntriesTruncated: boolean
+  /** 仅 `fit: 'degrade'` 出现：以 line 档装配的条数（降级是显式状态，不是静默截断） */
+  degraded?: number
 }
 
 export const DEFAULT_RECALL_BUDGET = 500
 export const MAX_RECALL_BUDGET = 5_000
 export const DEFAULT_RECALL_LIMIT = 30
 export const MAX_RECALL_LIMIT = 200
+/** line 档的固定截断点：detail 取前 40 词（countWords 口径）。固定规则渲染，不按剩余预算切半句 */
+export const MAX_LINE_WORDS = 40
+
+/** 与 memory.ts 的 countWords 同一口径的 CJK 判定；不带 g flag，逐字 test 不会被 lastIndex 坑 */
+const CJK_CHAR = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/
+
+/**
+ * 按 countWords 口径截前 max 词：CJK 2 字 1 词（逐字累加、ceil 进位），
+ * 连续非 CJK 非空白算 1 词。超限就在那半个 CJK 字 / 那个词之前截断 ——
+ * 截断点是固定的（MAX_LINE_WORDS），属于 line 档格式的一部分，不是按剩余预算切半句。
+ */
+function truncateWords(text: string, max: number): string {
+  if (max <= 0) return ''
+  let cjk = 0
+  let latin = 0
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]!
+    if (/\s/.test(ch)) { i += 1; continue }
+    if (CJK_CHAR.test(ch)) {
+      if (Math.ceil((cjk + 1) / 2) + latin > max) break
+      cjk += 1
+      i += 1
+      continue
+    }
+    let j = i
+    while (j < text.length && !/\s/.test(text[j]!) && !CJK_CHAR.test(text[j]!)) j += 1
+    if (Math.ceil(cjk / 2) + latin + 1 > max) break
+    latin += 1
+    i = j
+  }
+  return text.slice(0, i).trimEnd()
+}
 
 /** 分组键：type 优先，其次首个标签，都没有归「未分类」。分组只决定装配的轮转顺序，组内保持检索顺序 */
 function groupOf(n: NoteRecord): string {
@@ -100,6 +141,15 @@ function entryText(n: NoteRecord, index: number): string {
   return `## ${index + 1}. ${n.title || n.path}\n${meta}${detail ? '\n\n' + detail : ''}`
 }
 
+/** line 档（索引行）：`· 标题 — detail 前 40 词 · 绝对路径`。detail 与 entryText 同一份 detailOf 口径 */
+function lineText(n: NoteRecord): string {
+  const title = n.title || n.path
+  const detail = truncateWords(detailOf(n), MAX_LINE_WORDS)
+  return detail
+    ? `· ${title} — ${detail} · ${n.absPath || n.path}`
+    : `· ${title} · ${n.absPath || n.path}`
+}
+
 /**
  * 一次检索 + 内存装配。候选数由 opts.limit 决定（缺省 30），不再为装配多起一个 zk 进程；
  * 每条附 absPath，需要全文时仍由宿主原生 read 取。
@@ -107,8 +157,11 @@ function entryText(n: NoteRecord, index: number): string {
 export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, signal?: AbortSignal): Promise<RecallResult> {
   const budget = Math.min(MAX_RECALL_BUDGET, Math.max(1, Math.trunc(Number(opts.budget) || DEFAULT_RECALL_BUDGET)))
   const limit = Math.min(MAX_RECALL_LIMIT, Math.max(1, Math.trunc(Number(opts.limit) || DEFAULT_RECALL_LIMIT)))
+  // degrade 是装配档位，不是检索参数：别把它透传给 zk
+  const { fit: fitOpt, ...searchOpts } = opts
+  const degrade = fitOpt === 'degrade'
   const result = await searchNotesDetailed(cfg, {
-    ...opts,
+    ...searchOpts,
     limit,
     sort: opts.sort ?? (opts.query ? 'relevance' : 'created-desc'),
   }, signal)
@@ -131,6 +184,7 @@ export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, sign
   }
   let used = text ? countWords(text) : 0
   let index = 0
+  let degraded = 0
   for (const n of roundRobin(result.notes)) {
     const note: RecallNote = {
       title: n.title, path: n.path, absPath: n.absPath, summary: n.summary, included: false, reason: 'over-budget',
@@ -152,6 +206,22 @@ export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, sign
     const candidate = text ? text + '\n\n' + entry : entry
     const words = countWords(candidate)
     if (words > budget) {
+      // degrade：detail 放不下先降 line 档再试一次；line 也放不下才记 over-budget。
+      // line 档不占 `## N.` 编号（索引行没有编号），编号仍只数 detail 档
+      if (degrade) {
+        const lineCandidate = text ? text + '\n\n' + lineText(n) : lineText(n)
+        const lineWords = countWords(lineCandidate)
+        if (lineWords <= budget) {
+          text = lineCandidate
+          used = lineWords
+          note.included = true
+          note.reason = 'included'
+          note.resolution = 'line'
+          degraded += 1
+          items.push(note)
+          continue
+        }
+      }
       note.reason = 'over-budget'
       items.push(note)
       continue
@@ -160,6 +230,7 @@ export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, sign
     used = words
     note.included = true
     note.reason = 'included'
+    if (degrade) note.resolution = 'detail'
     index += 1
     items.push(note)
   }
@@ -183,5 +254,7 @@ export async function assembleRecall(cfg: Config, opts: RecallOptions = {}, sign
     entryPointsInText,
     counterEntries: counters.entries,
     counterEntriesTruncated: counters.truncated,
+    // 新字段只在 degrade 模式出现：whole 模式保持旧返回形状，无损 JSON 与旧输出逐字节一致
+    ...(degrade ? { degraded } : {}),
   }
 }

@@ -26,8 +26,8 @@ const HELP = `zk-kit —— dsh-zdiary-kit 的命令行
   zk-kit persona                     人格状态：PERSONA.md 的用量 / 上限 / 体检（只读）
   zk-kit new --title T [--name 文件名] [--summary 摘要] [--body B] [--tags a,b] [--dir notes] [--type source|concept|entity|pattern]
   zk-kit search [词] [--tags a,b] [--since 日期] [--limit 5] [--json]
-  zk-kit recall [词] [--budget 500] [--limit 30] [--tags a,b] [--json]
-                                      检索 + 按词数预算装配成一段上下文（只读）
+  zk-kit recall [词] [--budget 500] [--limit 30] [--tags a,b] [--fit whole|degrade] [--json]
+                                      检索 + 按词数预算装配成一段上下文（只读；--fit degrade 时放不下的先降索引行再试一次）
   zk-kit walk <种子> [--direction both|in|out] [--limit 10] [--json]
                                       一跳邻居（按篇反查，不建全图；--limit 是每个方向的上限；种子可为路径 / 精确标题 / id，只读）
   zk-kit read <路径> | --query 词 [--max-chars n] [--json]
@@ -616,6 +616,8 @@ async function main() {
                 until: str(flags.until) || undefined,
                 limit: Number(str(flags.limit)) || undefined,
                 budget: Number(str(flags.budget)) || undefined,
+                // 与 zk_recall 工具同口径：只认 degrade（whole 是缺省行为，不传等价）
+                fit: str(flags.fit) === 'degrade' ? 'degrade' : undefined,
             });
             const kept = r.notes.filter((n) => n.included).length;
             const counters = describeCounterEntries({ entries: r.counterEntries, truncated: r.counterEntriesTruncated }, { zeroHit: !r.notes.length });
@@ -627,6 +629,8 @@ async function main() {
                 : '没有匹配的笔记');
             print(json ? r : body +
                 `\n\n（${r.used}/${r.budget} 词 · 收录 ${kept}/${r.notes.length} 篇）` +
+                // 与工具 render 同口径：降级是显式状态，不是静默截断（只在 --fit degrade 且真降了级时出现）
+                (r.degraded ? `\n（${r.degraded} 条只列了索引行（resolution=line），全文用原生 read 取回）` : '') +
                 entries + (counters ? '\n\n' + counters : ''), json);
             return;
         }
