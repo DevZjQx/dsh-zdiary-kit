@@ -1295,6 +1295,92 @@ describe('记忆生命周期', () => {
   })
 })
 
+describe('注入层过期可见性（stale 来源提示）', () => {
+  // 建一个带 notes/ 与 archive/ 的临时库：MEMORY 条目的来源落在真文件上，空索引解析才有得解析。
+  // memoryBody 传 null = 不写 MEMORY.md（「无 MEMORY.md 的空库」也要逐字节一致）。
+  const build = (memoryBody: string | null, files: Record<string, string> = {}, budget = 300) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zdiary-stale-'))
+    for (const [rel, body] of Object.entries(files)) {
+      fs.mkdirSync(path.join(dir, path.dirname(rel)), { recursive: true })
+      fs.writeFileSync(path.join(dir, rel), body)
+    }
+    if (memoryBody !== null) fs.writeFileSync(path.join(dir, 'MEMORY.md'), memoryBody)
+    try {
+      return memory.buildMemoryPayload(store.normalizeConfig({ notebook: dir, memoryBudgetWords: budget }))
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const supersededNote = (title: string): string => `---\ntitle: ${title}\nstatus: superseded\n---\n\n旧正文\n`
+
+  test('四种过期形态数出 staleSources=4；标题式与退役条目不算（诚实缺口）', () => {
+    const body = [
+      '# 记忆',
+      '- 2026-01-01 结论甲 [[notes/superseded-live]]',
+      '- 2026-01-02 结论乙 [[archive/旧结论.md]]',
+      '- 2026-01-03 结论丙 [[notes/healthy]]',
+      '- 2026-01-04 结论丁 [[notes/drifted]]',
+      '- 2026-01-05 结论戊 [[标题式结论]]',
+      '- 2026-01-06 结论己 [[notes/别名来源|别名]]',
+      '- [superseded 2025-12-01] 旧结论 → [[notes/superseded-live]]',
+      '',
+    ].join('\n')
+    const p = build(body, {
+      // 甲：文件还在活路径，frontmatter 已标 superseded；乙：显式写 archive/（有意引用旧结论）；
+      // 丁：文件已搬进 archive/ 而链接还停在旧路径（漂移）；己：别名式的 superseded 来源；
+      // 戊：指向 superseded 笔记的标题式链接 —— 文件真实存在且已过期，但空索引解析不了（不算）；
+      // 退役行：来源本身就是过期笔记，退役条目不算。
+      'notes/superseded-live.md': supersededNote('结论甲的来源'),
+      'notes/healthy.md': '# 健康来源\n\n正文\n',
+      'notes/别名来源.md': supersededNote('别名来源'),
+      'notes/标题式结论.md': supersededNote('标题式结论'),
+      'archive/notes/drifted.md': supersededNote('漂移来源'),
+      'archive/旧结论.md': supersededNote('旧结论'),
+    })
+    expect(p.staleSources).toBe(4)
+    expect(p.text).toContain('MEMORY 有 4 条结论的来源已废弃（zk_dream retireCandidates 可列）')
+    // 退役省略照旧：过期提示不改变任何既有 notice 行为
+    expect(p.text).toContain('已省略 1 条退役条目')
+  })
+
+  test('无过期来源的库（含无 MEMORY.md 的空库）payload 与旧版逐字节一致，staleSources 键不出现', () => {
+    const p = build('# 记忆\n\n- 2026-01-01 健康结论 [[notes/healthy]]\n', {
+      'notes/healthy.md': '# 健康来源\n\n正文\n',
+    })
+    expect(p.text).toBe(
+      '<system-reminder>\n以下内容由 zdiary 从知识库根目录读出，是长期约定与记忆；工作约定放在 AGENTS.md，不要写进 MEMORY.md。\n\n## MEMORY.md\n\n# 记忆\n\n- 2026-01-01 健康结论 [[notes/healthy]]\n</system-reminder>',
+    )
+    expect('staleSources' in p).toBe(false)
+
+    const empty = build(null)
+    expect(empty.text).toBe('')
+    expect('staleSources' in empty).toBe(false)
+  })
+
+  test('预算放不下提示行时整条不加，words 不超预算', () => {
+    const body = '# 记忆\n\n- 2026-01-01 过期结论：' + '内容'.repeat(40) + ' [[notes/superseded-live]]\n'
+    // 预算压到提示行放不下：memoryBudgetWords 夹紧下限是 50 ——
+    // 提示行自身词数与「记忆已用」回显都放不下，notice 整个不出现
+    expect(
+      memory.countWords(body.trim()) +
+        memory.countWords('MEMORY 有 1 条结论的来源已废弃（zk_dream retireCandidates 可列）'),
+    ).toBeGreaterThan(50)
+    const p = build(body, { 'notes/superseded-live.md': supersededNote('来源') }, 50)
+    expect(p.staleSources).toBe(1)
+    expect(p.text).not.toContain('来源已废弃')
+    expect(p.text).not.toContain('注入预算')
+    expect(p.words).toBeLessThanOrEqual(50)
+  })
+
+  test('0 子进程：空索引解析是纯 fs 读，execStats.calls 前后不变', () => {
+    const before = execLib.execStats.calls
+    build('# 记忆\n\n- 2026-01-01 结论 [[notes/superseded-live]]\n', {
+      'notes/superseded-live.md': supersededNote('来源'),
+    })
+    expect(execLib.execStats.calls).toBe(before)
+  })
+})
+
 describe('structure: layered', () => {
   const layeredDir = path.join(home, 'nb-layered')
   const layered = store.normalizeConfig({ notebook: layeredDir, zkPath: zkBin, structure: 'layered' })

@@ -31,6 +31,8 @@ import { entryDate, isRetiredEntry, memoryFormatDebt, memoryOrderDebt, splitMemo
 import type { MemoryFormatDebt, MemoryOrderDebt } from './memory-format.ts'
 import { templateVersionOf } from './agents-template.ts'
 import { hasRecallSignal, lastRecallOf, readRecallSignal, type RecallSignal } from './recall-signal.ts'
+import { sourceTargetsOf } from './retire.ts'
+import { resolveWikiTarget, wikiIndex, type WikiResolution } from './wikilink.ts'
 import { PERSONA_META_FILES, MEMORY_META_FILES } from './meta.ts'
 import type { MetaName } from './meta.ts'
 
@@ -85,6 +87,8 @@ export interface MemoryPayload {
   retiredWords: number
   /** 退役条目的条数（与 `zk_lint.memoryLinks.retired` 同一口径） */
   retiredEntries: number
+  /** 有「来源已废弃」的活条目数（注入层子集口径，完整核对归 `zk_lint` / `zk_dream`）；>0 才出现 */
+  staleSources?: number
   /** 截断目录占用的词数（0 = 没有目录） */
   tocWords: number
   /** 记忆的格式债（与注入提示、`zk_lint` 同一个 `memoryFormatDebt`）：退役条目不算 */
@@ -445,6 +449,50 @@ export function buildMemoryPayload(cfg: Config): MemoryPayload {
   return value
 }
 
+/**
+ * 数「来源已废弃」的活条目（P0-3，注入层子集口径）。
+ *
+ * 为什么注入层也要数：`zk_lint.memoryLinks` 与 `zk_dream.retireCandidates` 都能报 superseded，
+ * 但那是**周审**节奏；注入是**每 step** 的 —— 每步正文里过期结论与现行结论看起来一模一样，
+ * 「过期能被看见」在注入层是空白的。完整核对仍归 zk_lint / zk_dream，这里只做子集：
+ *   · 目标显式含归档目录（`explicit`）→ 有意引用旧结论（supersede 重写入链就是这个形状）→ 过期；
+ *   · 路径式目标经**空索引**解析落在归档区（`archived`）→ 活文件 frontmatter `status: superseded`，
+ *     或文件已被 supersede 搬进 archive/ 而链接还停在旧路径（漂移）；
+ *   · `missing`（断链）不算 —— 断链是 lint 的活；标题式 / id 式目标在空索引下返回 missing
+ *     （建全量索引要扫库，注入层付不起 1 个 zk 进程）—— 这是诚实缺口：注入层只覆盖路径式目标。
+ *
+ * 退役条目不算（`splitMemoryEntries` / `isRetiredEntry` 与 retireCandidates 同一份口径）；
+ * 空索引 = 路径式目标纯 fs 检查（0 子进程），同一目标只解析一次，成本封顶「活条目数 × 来源数」次本地读。
+ *
+ * 缓存时间尺度（诚实说明）：来源笔记的状态变化（被 supersede / 搬进归档）不会立刻让载荷失效 ——
+ * `payloadKeyOf` 只含 MEMORY / AGENTS / USER / DREAMS 指纹与日期，所以本计数在下一次载荷重算
+ * （这些文件变化或跨天）时才看得见。这是注入层与周审的刻意分工：zk_lint / zk_dream 仍是权威。
+ */
+function staleSourceCount(cfg: Config, memoryBody: string): number {
+  if (!memoryBody.trim()) return 0
+  const empty = wikiIndex([])
+  const resolved = new Map<string, WikiResolution>()
+  let count = 0
+  for (const entry of splitMemoryEntries(memoryBody)) {
+    if (isRetiredEntry(entry)) continue
+    let stale = false
+    for (const target of sourceTargetsOf(entry)) {
+      let hit = resolved.get(target)
+      if (!hit) {
+        hit = resolveWikiTarget(cfg, target, empty)
+        resolved.set(target, hit)
+      }
+      // 显式 archive/ 与「解析后落在归档区」都算过期；missing（断链）与 live 都不算
+      if (hit.explicit || hit.status === 'archived') {
+        stale = true
+        break
+      }
+    }
+    if (stale) count += 1
+  }
+  return count
+}
+
 /** 真正的计算（无缓存）。词数只算一次：截断只改`original`副本，原文词数始终来自这里。 */
 function computePayload(cfg: Config): MemoryPayload {
   const budget = cfg.memoryBudgetWords
@@ -467,6 +515,9 @@ function computePayload(cfg: Config): MemoryPayload {
   const debt = memoryFormatDebt(memorySource)
   // 位置债：同一份截断前正文，退役条目已剔除；只报告「新条目没写顶部 / 最旧并列」，不改文件
   const orderDebt = memoryOrderDebt(memorySource)
+  // 过期来源（P0-3）也在丢之前数：提示说的是「MEMORY 有几条」，不是「注入还剩几条」——
+  // 与格式债 / 位置债 / retireCandidates（都看全文件）同一口径
+  const staleSources = staleSourceCount(cfg, memorySource)
   // 模板版本与记忆页共用这一份（只读首行 marker，不跑 lint）：0 = 没有标记或没有 AGENTS.md
   const agentsBody = original.get('AGENTS.md') ?? ''
   const templateVersion = agentsBody.trim() ? templateVersionOf(agentsBody) : 0
@@ -589,6 +640,19 @@ function computePayload(cfg: Config): MemoryPayload {
       }
       notes.push(`预算不足：内容 ${finalWords} 词，超出 ${budget} 词；${stuck.join('、')}`)
     }
+    // 过期来源提示（P0-3）：lint / dream 是周审节奏，等不到 —— 过期要在每步可见。
+    // 与其他 notice 同一条规则：先量这行自己的词数，finalWords + cost > budget 就整条不加；
+    // 加上了就把成本算进 finalWords（与「记忆已用」同一先例，否则报出来的用量是假的）。
+    // 它排在「接近上限回显」之前：本行一加 notes 就非空，回显行被自然抑制 ——
+    // 有意取舍：过期可见性优先于用量回显。
+    if (staleSources > 0) {
+      const line = `MEMORY 有 ${staleSources} 条结论的来源已废弃（zk_dream retireCandidates 可列）`
+      const cost = countWords(line)
+      if (finalWords + cost <= budget) {
+        finalWords += cost
+        notes.push(line)
+      }
+    }
     // 接近上限就回显用量：增长是连续的，等到第一次截断才说，正好是最坏的时刻。
     // 这一行算进 finalWords（否则「280/300」是假的）；放不下就整条不加 —— 宁可不说，
     // 也不让提醒本身把预算吃满。与「已截断 / 预算不足」互斥。
@@ -645,7 +709,7 @@ function computePayload(cfg: Config): MemoryPayload {
   // 模型真正收到的总量与开销：口径与 memoryUsage 的载荷预览同源
   const totalWords = countWords(text)
 
-  return {
+  const payload: MemoryPayload = {
     text,
     words: finalWords,
     budget,
@@ -678,6 +742,12 @@ function computePayload(cfg: Config): MemoryPayload {
     totalWords,
     overheadWords: Math.max(0, totalWords - personaContentWords - finalWords),
   }
+  // staleSources 只在 >0 时出现（接口可选字段，=0 时连键都不留，老库逐字节不变）。
+  // 用不可枚举的 own property 挂上去：zk_context 会把整个载荷 spread 进输出（schema
+  // additionalProperties: false），老输出必须逐字节不变 —— 不可枚举让字段照常可读、可 `in`，
+  // 却不进 spread 与 JSON，zk_context / memoryUsage 等投影一个字都不多。
+  if (staleSources > 0) Object.defineProperty(payload, 'staleSources', { value: staleSources })
+  return payload
 }
 
 export interface MemoryUsage {
