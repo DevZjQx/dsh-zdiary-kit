@@ -4,7 +4,7 @@
  *
  * 这不是单元测试（见 test/），而是「装进 DSH 之前最后一道门」：
  *   · dist 里的插件能被 apply；
- *   · 16 个内置工具能注册、能执行、能渲染（zk_context 也执行一次；`[alias]` 别名工具按配置另行追加）；
+ *   · 17 个内置工具能注册、能执行、能渲染（zk_context / zk_memory_report 也执行一次；`[alias]` 别名工具按配置另行追加）；
  *   · 8 条设置路由 + 4 条只读路由能工作（走真实的 http 请求；/install 只验非法版本，不联网下载）。
  *
  *   ZK_BIN=/path/to/zk bun run smoke
@@ -94,7 +94,7 @@ for (const tool of tools) checkSchema(tool.output.schema, `${tool.name}.output.s
 
 console.log('工具：' + tools.map((t) => t.name).join(', '))
 console.log('路由：' + [...routes.keys()].join(', '))
-if (tools.length !== 16) throw new Error('工具数量不对：' + tools.length)
+if (tools.length !== 17) throw new Error('工具数量不对：' + tools.length)
 // 8 条设置页路由 + 4 条只读路由（view / feed.xml / api/notes / api/note）
 if (routes.size !== 12) throw new Error('路由数量不对：' + routes.size)
 
@@ -149,6 +149,11 @@ const stats = await call('zk_stats', {})
 const usage = stats.usage as Record<string, number>
 if (!(usage.walk >= 1)) throw new Error('zk_stats 没记到 zk_walk 的计数')
 await call('zk_context', {})
+// 纯本地读的 MEMORY 条目级 utility 报告：只报告不执行，0 个 zk 子进程
+const reported = await call('zk_memory_report', {}) as Record<string, unknown>
+if (!Array.isArray(reported.entries) || !reported.counts || !reported.evictionPlan) {
+  throw new Error('zk_memory_report 输出不对')
+}
 await call('zk_use', {})
 
 // ── 真发 HTTP：设置页 8 条 + 只读视图 4 条 ─────────────────────────────────

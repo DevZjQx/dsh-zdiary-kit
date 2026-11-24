@@ -6,8 +6,8 @@
 因为它每轮随 tool schema 注入；各输出字段、实现口径与边界的完整说明见本文档对应章节，不进每轮注入。
 与 `AGENTS.md` / `WORKFLOW.md` 重复的规则仍留在描述里，headless 宿主由 `zk_context` 兜底。
 
-**Owns.** 16 个内置工具定义（`zk_search` / `zk_query` / `zk_recall` / `zk_walk` / `zk_new` / `zk_append` / `zk_daily` / `zk_link` /
-`zk_supersede` / `zk_rename` / `zk_context` / `zk_memory_write` / `zk_lint` / `zk_dream` / `zk_stats` / `zk_use`）以及笔记本
+**Owns.** 17 个内置工具定义（`zk_search` / `zk_query` / `zk_recall` / `zk_walk` / `zk_new` / `zk_append` / `zk_daily` / `zk_link` /
+`zk_supersede` / `zk_rename` / `zk_context` / `zk_memory_write` / `zk_memory_report` / `zk_lint` / `zk_dream` / `zk_stats` / `zk_use`）以及笔记本
 `.zk/config.toml` 的 `[alias]` 派生的 `zk_<别名>` 工具：
 参数 schema、输出 schema、render、每个工具自己的 `ensureNotebook` 与参数校验。
 `zk_context` 例外：它只读根目录三份 meta 文件与角色人格（`PERSONA.md`），并列出已配置笔记本（另读 `DREAMS.md` 的「上次做梦」一行用于周节奏提醒），**不** `ensureNotebook`（读记忆不该依赖 zk）。
@@ -40,7 +40,7 @@ LEAN 模板加一列 `{{metadata.id}}`，`parseLeanList` 的定长字段从 11 �
 相似标题继续只作 warning，不升级为去重方案。
 
 **Alias tools（`zk_<别名>`）.** 默认**不注册**：`aliasTools` 为 false 时 `buildTools` 连 `.zk/config.toml` 都不读，
-内置工具固定 16 个。别名是 `$SHELL -c` 的任意命令，注册成工具等于把它交到模型手里，所以要人显式打开
+内置工具固定 17 个。别名是 `$SHELL -c` 的任意命令，注册成工具等于把它交到模型手里，所以要人显式打开
 （设置页「工具」组的复选框，或 `zk-kit config set aliasTools=true`，只认 `true`；拼错的值归一化成 false 并在 `config set` 时回显）。
 打开后，插件加载时读所有已配置笔记本的 `.zk/config.toml`，把 `[alias]` 表里未注释的键注册成工具；
 同名只取第一本。工具名用下划线而不是点号：DSH 的 function-name 契约是 `[A-Za-z0-9_-]`（`zk.lucky` 会被 provider 拒绝）。
@@ -444,6 +444,30 @@ flat（没有 `## Events`）要求 `## HH:MM`，顺序检查跨全文。时间�
 `suggestion` 明说「按位置决胜」，不假装有使用频率。`zk_dream.memory` 补 `undated` / `unlinked` / `retired`，
 与 `zk_lint.memoryLinks` 同一口径。WORKFLOW.md 补做法、两份 AGENTS 模板各加一句指针，`TEMPLATE_VERSION` 升到 9
 （细节见 `docs/features/memory.md`）。
+
+**MEMORY 条目级 utility 报告.** 新增只读 `zk_memory_report`（`lib/memory-report.ts`）：MEMORY 是每步注入的核心资产，
+但 agent 写 MEMORY 前后都看不到「哪条一直被召回、哪条从未被召回」—— 插件本来就有三份分散信号
+（召回 sidecar 的 count / last / days / queryKinds、`memoryCapacity` 的 `dropCandidates`、`zk_dream` 的 `retireCandidates`），
+这里把它们拼成一份「每条条目的 utility 视图」，全部取现成口径、不新造第三个数：
+
+- 参数 `limit`（1–200，默认 50，只分页 `entries`）与 `band`（`all` / `hot` / `warm` / `cold` / `never`，默认 all，只过滤 `entries`）；
+- `entries[]` 只列**活条目**（退役条目不算，与 `memoryCapacity` 同口径）：`entry`（首行摘要 ≤100 字，与 retireCandidates 同一份口径）、
+  `date` / `ageDays`（无日期 -1，不猜）、`words`（countWords）、`sources[]`（每个 `[[来源]]` 的 `live` / `archived` / `missing`）；
+- band 判据纯机械、常量都来自附录 C 的锚点：`hot` = 7 天内被召回（`HOT_DAYS = 7`，`lib/memory-report.ts`）、
+  `warm` = 30 天内（复用 `RECALL_PROTECT_DAYS`）、`cold` = 有记录但更久、`never` = 无记录且 age > 30；
+  **无召回记录但 age ≤ 30 天的年轻条目不归任何 band**（band 键不出现 —— 太新，「没有记录」还不是「从未被用」）；
+- `lastRecall` / `recallDays` / `recallKinds` 仅在召回信号开启且有记录时出现（缺省不编造）；信号关闭时 band 字段整体不出现，
+  输出退化成纯日期表。`counts` 对全部活条目统计、不受 limit / band 过滤影响；信号关闭时四个 band 计数都是 0（render 会说明「没观测 ≠ 没人用」）；
+- `evictionPlan`（`order` + `wouldFreeWords`）与 `memoryCapacity.dropCandidates` 共用同一套排序
+  （`lib/memory.ts` 的 `evictionOrderOf`，含同日按最后召回时间的决胜）—— 预告（`zk_context`）与报告不再有两套排序；
+- `retireAdvice` 直接用 `lib/retire.ts` 的 `retireCandidatesOf`（从 `dream.ts` 提取的共享模块）：与 `zk_dream.retireCandidates`
+  同一集合、同一排序、同一 10 条上限，同一份 MEMORY 不许在两处给出两个「该退役」清单。
+
+**纯本地读，0 个 zk 子进程**：MEMORY.md + sidecar（可选）+ `memoryCapacity` 同一套投影，`sources` 用现成的 `resolveWikiTarget`；
+wiki 索引**懒构建** —— 先用空索引解析（路径式目标都能中），仅当存在解析不了的目标时才本地 `readdir` 遍历建索引
+（参考 archive-probe 的模式，排除 raw / archive / meta，与 `excludedNames` 同口径；不设上限、不静默截断）。
+**只报告不执行**：不写盘、不改 MEMORY 一个字，淘汰由 agent 用原生 edit 或 `zk_memory_write` 的 retire 落地。
+注意它是「看每条」：`zk_context` 是「看余量」，本工具不重复容量预告。
 
 **写后可读.** `zk_append` / `zk_link` / `zk_new` 的 `summary` 回填 / 改名 / 搬归档之后，
 插件在 `.zk/dsh-index-state.json` 记 `generation`（每次写入 +1）与 `indexedGeneration`（最近一次成功 `zk index` 覆盖到的快照）。

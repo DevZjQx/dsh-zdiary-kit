@@ -118,6 +118,11 @@ export function bumpRecall(cfg, hits, kind) {
  * 一次工具调用内复用同一份索引：`memoryCapacity` 的排序比较器会反复调 `lastRecallOf`，
  * 每次重建全量 lookup 会让 10k sidecar 退化到秒级。signal 只读不写（写只在 bumpRecall 的独立副本里），
  * 所以用 WeakMap 按对象缓存，readRecallSignal 每次返回新对象，不会跨调用拿到过期索引。
+ *
+ * 值存**完整 sidecar 条目**而不是 last 日期：zk_memory_report 的 recallDays / recallKinds
+ * 需要同一条记录，两种访问器共用一份 lookup，才不会出现「last 与 days 不是一个口径」。
+ * 与旧版同口径：没有 last 日期的记录不参与关联（旧的 `e.last > ''` 不成立），
+ * 同键多条时取 last 最新的那条（并列时先到先得）。
  */
 const lookupCache = new WeakMap();
 /** 同一次调用里排序比较器会把同一条目反复比较，结果按 (signal, entry) 缓存 */
@@ -130,21 +135,23 @@ function recallLookup(signal) {
     for (const [p, e] of Object.entries(signal.byPath)) {
         const stem = p.replace(/\.[^./]+$/, '');
         for (const key of [p, stem, e.title]) {
-            if (key && e.last > (lookup.get(key) ?? ''))
-                lookup.set(key, e.last);
+            if (key && e.last && e.last > (lookup.get(key)?.last ?? ''))
+                lookup.set(key, e);
         }
     }
     lookupCache.set(signal, lookup);
     return lookup;
 }
 /**
- * MEMORY 条目 → 最近召回日期。sidecar 的 path / stem / title 都建成键，
+ * MEMORY 条目 → 完整 sidecar 条目。sidecar 的 path / stem / title 都建成键，
  * 所以标题式 `[[标题]]` 与路径式 `[[notes/x]]` 都能关联上（纯 JS、不跑 zk）。
+ * `lastRecallOf` 与 `zk_memory_report` 的 recallDays / recallKinds 都走这一个入口 ——
+ * 「哪条最后何时被召回」只许有一个口径。没有关联记录返回 null。
  * signal 只读、entry 是字符串，结果确定 —— 一次调用内按 entry 缓存，避免排序比较器重复解析。
  */
-export function lastRecallOf(signal, entry) {
+export function recallEntryOf(signal, entry) {
     if (!hasRecallSignal(signal))
-        return '';
+        return null;
     let results = resultCache.get(signal);
     if (!results) {
         results = new Map();
@@ -154,13 +161,20 @@ export function lastRecallOf(signal, entry) {
     if (cached !== undefined)
         return cached;
     const lookup = recallLookup(signal);
-    let best = '';
+    let best = null;
     for (const m of String(entry).matchAll(WIKI_LINK)) {
         const target = String(m[1] ?? '').trim();
         const hit = lookup.get(target) ?? lookup.get(target.replace(/\.[^./]+$/, ''));
-        if (hit && hit > best)
+        if (hit && (best === null || hit.last > best.last))
             best = hit;
     }
     results.set(entry, best);
     return best;
+}
+/**
+ * MEMORY 条目 → 最近召回日期。复用 recallEntryOf 的同一份 lookup（行为与旧版逐字节一致），
+ * 保证「哪条最后何时被召回」只有一个口径。
+ */
+export function lastRecallOf(signal, entry) {
+    return recallEntryOf(signal, entry)?.last ?? '';
 }

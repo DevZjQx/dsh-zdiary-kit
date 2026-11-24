@@ -758,6 +758,60 @@ export interface MemoryCapacityOptions {
   extraWords?: number
 }
 
+// ── 活条目丢弃排序（唯一一份）──────────────────────────────────────
+// zk_context 的 dropCandidates（预告）与 zk_memory_report 的 evictionPlan（报告）共用这套实现：
+// 两处各自写一遍的话，「预告会丢谁」和「报告说该丢谁」迟早分叉 —— 那正是「三处三个数」。
+
+/** 参与丢弃排序的一行活条目：原文、在 MEMORY.md 条目序列里的位置、能解析出的日期 */
+export interface MemoryEvictionRow {
+  entry: string
+  /** 在条目序列里的位置（0 起）：同日 / 无日期时按位置决胜用 */
+  index: number
+  /** 条目日期（YYYY-MM-DD）；没有是 null */
+  date: string | null
+}
+
+/**
+ * 「同日按最后召回时间」决胜是否生效：召回信号开启（15.2）且确实有条目带召回时间。
+ * 只传 signal 时行为与 0.9 逐字节一致 —— 变化只发生在显式开信号的人身上。
+ */
+export function recallTieOf(rows: ReadonlyArray<{ entry: string }>, signal?: RecallSignal): boolean {
+  return signal !== undefined && hasRecallSignal(signal) &&
+    rows.some((row) => lastRecallOf(signal, row.entry) !== '')
+}
+
+/**
+ * 活条目丢弃顺序（与注入截断的 oldestIndex 同一套决胜键，拆出来是为了预告与报告共用）：
+ * 有日期按最旧；同日期按「越久没被召回越先丢」（信号开启且可比时），否则按位置靠后的先丢；
+ * 没日期退回尾部（也是位置靠后先丢）。不改输入数组，返回新数组。
+ */
+export function evictionOrderOf<T extends MemoryEvictionRow>(rows: readonly T[], signal?: RecallSignal): T[] {
+  const recallTie = recallTieOf(rows, signal)
+  const active = recallTie ? (signal as RecallSignal) : null
+  const recallOf = (row: { entry: string }): string => active ? lastRecallOf(active, row.entry) : ''
+  return [...rows].sort((a, b) => {
+    if (a.date && b.date) {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1
+      // 越久没被召回的越先丢；两边都没信号时仍是原来的位置决胜
+      if (active) {
+        const la = recallOf(a), lb = recallOf(b)
+        if (la !== lb) return la < lb ? -1 : 1
+      }
+      return b.index - a.index
+    }
+    if (a.date) return -1
+    if (b.date) return 1
+    return b.index - a.index
+  })
+}
+
+/** 条目首行摘要（dropCandidates.title 与报告 order 同这份口径）：压空白、截 max 字 */
+export function memoryEntryTitle(entry: string, max = TOC_TITLE_MAX): string {
+  const one = String(entry.split('\n', 1)[0] ?? '').replace(/\s+/g, ' ').trim()
+  const title = one.length > max ? one.slice(0, max) + '…' : one
+  return title || '（无标题）'
+}
+
 /**
  * 「改 MEMORY 之前」的容量快照：复用 `buildMemoryPayload` / `memoryUsage` 的投影，不新增计数口径；
  * 条目解析复用 `splitMemoryEntries` / `entryDate` / `isRetiredEntry`，与截断、`zk_lint` 同一份。
@@ -789,33 +843,15 @@ export function memoryCapacity(cfg: Config, opts: MemoryCapacityOptions = {}): M
   const sameDateCount = orderDebt.oldestTies
 
   // 15.2：只有确实有条目带召回信号时才启用「最后召回时间」次级键，否则连文案都不变
-  const recallTie = hasRecallSignal(signal) && entries.some((row) => lastRecallOf(signal, row.entry) !== '')
-  const recallOf = (row: { entry: string }): string => recallTie ? lastRecallOf(signal, row.entry) : ''
-  // 与 oldestIndex 同口径：有日期按最旧；同日期按位置靠后的先丢；没日期退回尾部（也是位置靠后先丢）
-  const order = [...entries].sort((a, b) => {
-    if (a.date && b.date) {
-      if (a.date !== b.date) return a.date < b.date ? -1 : 1
-      // 越久没被召回的越先丢；两边都没信号时仍是原来的位置决胜
-      if (recallTie) {
-        const la = recallOf(a), lb = recallOf(b)
-        if (la !== lb) return la < lb ? -1 : 1
-      }
-      return b.index - a.index
-    }
-    if (a.date) return -1
-    if (b.date) return 1
-    return b.index - a.index
-  })
-  const dropCandidates: MemoryDropCandidate[] = order.slice(0, 5).map(({ entry, date }) => {
-    const one = String(entry.split('\n', 1)[0] ?? '').replace(/\s+/g, ' ').trim()
-    const title = one.length > TOC_TITLE_MAX ? one.slice(0, TOC_TITLE_MAX) + '…' : one
-    return {
-      title: title || '（无标题）',
-      date: date ?? '',
-      words: countWords(entry),
-      reason: !date ? 'undated' : sameDateCount > 1 && date === oldestDate ? 'same-date' : 'oldest',
-    }
-  })
+  // （排序实现在上面的 evictionOrderOf：预告与报告共用同一份，这里不再抄一遍比较器）
+  const recallTie = recallTieOf(entries, signal)
+  const order = evictionOrderOf(entries, signal)
+  const dropCandidates: MemoryDropCandidate[] = order.slice(0, 5).map(({ entry, date }) => ({
+    title: memoryEntryTitle(entry),
+    date: date ?? '',
+    words: countWords(entry),
+    reason: !date ? 'undated' : sameDateCount > 1 && date === oldestDate ? 'same-date' : 'oldest',
+  }))
 
   const format: string[] = []
   if (debt.undated > 0) format.push('undated')

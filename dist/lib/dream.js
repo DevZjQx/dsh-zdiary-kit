@@ -19,12 +19,16 @@ import { withoutFences } from './fence.js';
 // memory.ts 也 import 本模块（DREAM_INTERVAL_DAYS / daysSinceDream）：这里是运行期才取用，
 // 循环引用在 ESM 下安全 —— 不要在模块顶层调用 memoryUsage。
 import { memoryUsage } from './memory.js';
-import { daysSinceDate, entryDate, isRetiredEntry, splitMemoryEntries, stripRetiredEntries } from './memory-format.js';
+import { entryDate, isRetiredEntry, splitMemoryEntries, stripRetiredEntries } from './memory-format.js';
 import { isDayString } from './dates.js';
 import { isMetaPath } from './meta.js';
 import { MAX_EVIDENCE_ENTRIES, MAX_EVIDENCE_SOURCES, MAX_EVIDENCE_TARGETS, noteEvidenceOf, } from './evidence.js';
 import { normalizeTitle, noteKey, resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.js';
-import { AUDIT_RATE, hasRecallSignal, lastRecallOf, readRecallSignal, RECALL_PROTECT_DAYS } from './recall-signal.js';
+import { AUDIT_RATE, hasRecallSignal, readRecallSignal } from './recall-signal.js';
+// 退役候选的机械规则抽到共享模块：zk_memory_report 的 retireAdvice 必须与这里同一份口径，
+// 否则同一份 MEMORY 会在两处给出两个「该退役」清单。常量与类型在这里 re-export，导出面不变。
+import { retireCandidatesOf, retireEntrySummary, sourceTargetsOf } from './retire.js';
+export { MAX_RETIRE, STALE_DAYS } from './retire.js';
 /** 每栏最多回多少条 */
 export const MAX_ITEMS = 50;
 /** topCited 只取前几名：给 agent 一个「本周被反复引用」的提示，不是排行榜 */
@@ -65,10 +69,6 @@ export function daysSinceDream(last, now = new Date()) {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     return Math.round((today.getTime() - at.getTime()) / 86_400_000);
 }
-/** 超过多少天没复核算「可考虑退役」（只做机械年龄判断） */
-export const STALE_DAYS = 90;
-/** 退役候选最多回几条：给材料，不是给清理清单 */
-export const MAX_RETIRE = 10;
 /**
  * 从日记正文里取 Loose ends 小节。
  * `- [x]` 是已完成，不收；`- [ ]` 与普通列表项都收（划掉的状态比格式重要）。
@@ -239,74 +239,6 @@ function promotionsOf(cfg, notes) {
     return out;
 }
 /**
- * 条目里的 `[[来源]]` 目标（去围栏、去空目标、去重）。
- * MEMORY 条目切分与链接解析只在这里一份口径 —— 退役候选与依据回对共用，
- * 免得同一份 MEMORY 在两处解出不同的来源集合。
- */
-function sourceTargetsOf(entry) {
-    const out = [];
-    for (const match of withoutFences(entry).matchAll(WIKI_LINK)) {
-        const target = String(match[1] ?? '').trim();
-        if (target && !out.includes(target))
-            out.push(target);
-    }
-    return out;
-}
-/**
- * 退役候选：只做机械规则，不判断「这条还有没有用」。
- *   · 有日期且超过 STALE_DAYS → stale；
- *   · 条目里的 `[[来源]]` 指向归档 / 不存在 → source-superseded / source-missing；
- *   · 显式写 `archive/` 的链接是有意引用旧结论（与 lint 同口径），不算来源断了；
- *   · 无日期、无链接的不算候选（它们已经由 lint 的 undated / unlinked 报告）。
- */
-function retireCandidatesOf(cfg, notes, now, signal) {
-    let body = '';
-    try {
-        body = fs.readFileSync(path.join(cfg.notebook, 'MEMORY.md'), 'utf8');
-    }
-    catch {
-        return [];
-    }
-    const index = wikiIndex(notes);
-    const out = [];
-    const seen = new Set();
-    for (const entry of splitMemoryEntries(body)) {
-        if (isRetiredEntry(entry))
-            continue;
-        // 15.2：近期被召回过的条目不算退役候选 —— 门控要看得见「其实一直被用到」
-        const last = lastRecallOf(signal, entry);
-        if (last && (daysSinceDate(last, now) ?? Infinity) <= RECALL_PROTECT_DAYS)
-            continue;
-        const date = entryDate(entry) ?? '';
-        const age = date ? (daysSinceDate(date, now) ?? -1) : -1;
-        let reason = null;
-        for (const target of sourceTargetsOf(entry)) {
-            const hit = resolveWikiTarget(cfg, target, index);
-            // 显式写 archive/ 的链接是有意引用（supersede 就是这样重写入链的）：与 lint 一个口径，不算来源断了
-            if (hit.status === 'live' || hit.explicit)
-                continue;
-            reason = hit.status === 'archived' ? 'source-superseded' : 'source-missing';
-            break;
-        }
-        if (!reason && age > STALE_DAYS)
-            reason = 'stale';
-        if (!reason)
-            continue;
-        const summary = (entry.split('\n', 1)[0] ?? '')
-            .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
-            .replace(/\s+/g, ' ')
-            .trim();
-        const one = summary.length > 100 ? summary.slice(0, 100) + '…' : summary;
-        if (!one || seen.has(one))
-            continue;
-        seen.add(one);
-        out.push({ entry: one, date, age, reason });
-    }
-    // 越旧越靠前；无日期（-1）的排在最后（不假装它们更旧）
-    out.sort((a, b) => b.age - a.age || a.entry.localeCompare(b.entry));
-    return out.slice(0, MAX_RETIRE);
-}
-/**
  * 依据回对（只读）：把每条现行 MEMORY 结论的 `[[来源]]` 链与出处原话 / 外部地址并排摆出来。
  *
  * 两跳封顶，不做全图游走：第一跳是条目里的 `[[来源]]`，第二跳只走这些笔记
@@ -331,11 +263,8 @@ function evidenceOfMemory(cfg, notes) {
     const entries = [];
     let unverified = 0;
     for (const entry of live.slice(0, MAX_EVIDENCE_ENTRIES)) {
-        const summary = (entry.split('\n', 1)[0] ?? '')
-            .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
-            .replace(/\s+/g, ' ')
-            .trim();
-        const one = summary.length > 100 ? summary.slice(0, 100) + '…' : summary;
+        // 首行摘要与 retireCandidates 同一份口径（lib/retire.ts），同一份 MEMORY 不许两种摘要
+        const one = retireEntrySummary(entry);
         const sources = [];
         const seen = new Set();
         let hasTruth = false;

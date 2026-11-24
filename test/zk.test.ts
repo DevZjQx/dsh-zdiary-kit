@@ -52,6 +52,7 @@ const bodyTagsLib = await import('../src/lib/body-tags.ts')
 const tidyLib = await import('../src/lib/tidy.ts')
 const memoryWriteLib = await import('../src/lib/memory-write.ts')
 const recallSignalLib = await import('../src/lib/recall-signal.ts')
+const memoryReportLib = await import('../src/lib/memory-report.ts')
 const evidenceLib = await import('../src/lib/evidence.ts')
 
 store.writeConfig({ notebooks: { default: { path: notebook, structure: 'flat' } }, zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal', defaultTags: ['default'] })
@@ -2387,12 +2388,12 @@ describe('daily', () => {
 })
 
 describe('tools', () => {
-  it('16 个工具，参数校验拒绝坏输入', () => {
+  it('17 个工具，参数校验拒绝坏输入', () => {
     const defs = toolsFeature.buildTools()
     expect(defs.map((d) => d.name)).toEqual([
       'zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_new', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede',
       'zk_rename',
-      'zk_context', 'zk_memory_write', 'zk_lint', 'zk_dream', 'zk_stats', 'zk_use',
+      'zk_context', 'zk_memory_write', 'zk_memory_report', 'zk_lint', 'zk_dream', 'zk_stats', 'zk_use',
     ])
     const zkNew = defs.find((d) => d.name === 'zk_new')!
     expect(toolLib.validateArgs(zkNew.parameters, { body: 'x' }).some((i) => i.includes('title'))).toBe(true)
@@ -2758,7 +2759,7 @@ describe('alias tools', () => {
     }
   })
 
-  it('开关默认关：[alias] 里有条目也不注册成工具，内置工具仍是 16 个', async () => {
+  it('开关默认关：[alias] 里有条目也不注册成工具，内置工具仍是 17 个', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zdiary-alias-off-'))
     try {
       store.writeConfig({
@@ -2783,7 +2784,7 @@ describe('alias tools', () => {
 
       const defs = toolsFeature.buildTools(() => dir)
       expect(defs.map((d) => d.name)).not.toContain('zk_lucky')
-      expect(defs).toHaveLength(16)
+      expect(defs).toHaveLength(17)
     } finally {
       store.writeConfig({ notebooks: { default: { path: notebook, structure: 'flat' } }, active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal', defaultTags: ['default'], aliasTools: false })
       fs.rmSync(dir, { recursive: true, force: true })
@@ -6906,7 +6907,7 @@ describe('zk_memory_write', () => {
     expect(fs.readFileSync(memFile, 'utf8')).toBe(memBody)
   })
 
-  it('工具注册：第 16 个内置工具，参数枚举拒坏输入', () => {
+  it('工具注册：zk_memory_write，参数枚举拒坏输入', () => {
     const defs = toolsFeature.buildTools()
     const tool = defs.find((d) => d.name === 'zk_memory_write')!
     expect(tool).toBeTruthy()
@@ -7939,5 +7940,251 @@ describe('正文重复标签：lint 看得见，zk-kit tidy 收得掉', () => {
     } finally {
       fs.writeFileSync(paths.CFG_FILE, saved)
     }
+  })
+})
+
+describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
+  const originalConfig = {
+    notebooks: { default: { path: notebook, structure: 'flat' as const } },
+    active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal',
+    defaultTags: ['default'], aliasTools: false, recallSignal: false,
+  }
+  const setup = async (name: string, recallSignal = false) => {
+    const dir = path.join(home, name)
+    store.writeConfig({
+      notebooks: { default: { path: dir, structure: 'flat' } },
+      active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal',
+      defaultTags: [], aliasTools: false, recallSignal,
+    })
+    const c = store.config()
+    await notebookLib.ensureNotebook(c)
+    return { c, dir }
+  }
+  const restore = (): void => { store.writeConfig(originalConfig) }
+  const write = (c: ReturnType<typeof store.config>, file: string, body: string): void => {
+    const dir = path.join(c.notebook, c.notesDir)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, file), body, 'utf8')
+  }
+  const note = (title: string, date: string, body = '独有关键词 记忆预算。\n') =>
+    `---\ntitle: ${title}\ndate: ${date}\ntype: concept\nstatus: active\n---\n\n# ${title}\n\n${body}`
+  const writeSignal = (c: ReturnType<typeof store.config>, byPath: Record<string, unknown>): void => {
+    const dir = path.join(c.notebook, '.zk')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'dsh-recall.json'),
+      JSON.stringify({ version: 1, since: '2026-11-01T00:00:00.000Z', byPath }), 'utf8')
+  }
+  const tool = (dir: string, name: string) =>
+    toolsFeature.buildTools(() => dir).find((d) => d.name === name)!
+  /** 相对今天推 YYYY-MM-DD（本地日历天；daysAgo = 0 就是今天） */
+  const day = (daysAgo: number): string => {
+    const d = new Date()
+    const at = new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysAgo)
+    return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`
+  }
+
+  /**
+   * 夹具：五条活条目 + 一条退役行。
+   *   · 热点（今天被召回，路径式来源）→ hot；
+   *   · 温（15 天前被召回，标题式来源）→ warm；
+   *   · 冷（60 天前被召回，标题式来源）→ cold；
+   *   · 从未（2020 年、无召回记录、标题式来源）→ never；
+   *   · 年轻（5 天前、无召回记录）→ 不归任何 band（太新，不能说「从未被用」）。
+   */
+  const buildFixture = async (name: string, recallSignal: boolean) => {
+    const { c, dir } = await setup(name, recallSignal)
+    write(c, 'hot.md', note('甲', '2020-01-01', '热点独有标记 记忆预算。\n'))
+    write(c, 'warm.md', note('乙', '2020-01-01', '温独有标记 记忆预算。\n'))
+    write(c, 'cold.md', note('丙', '2020-01-01', '冷独有标记 记忆预算。\n'))
+    write(c, 'never.md', note('丁', '2020-01-01', '从未独有标记 记忆预算。\n'))
+    write(c, 'young.md', note('戊', day(5), '年轻独有标记 记忆预算。\n'))
+    fs.writeFileSync(path.join(c.notebook, 'MEMORY.md'), [
+      '# 记忆', '',
+      `- ${day(0)} 热点结论 [[notes/hot.md]]`,
+      `- ${day(15)} 温结论 [[乙]]`,
+      `- ${day(60)} 冷结论 [[丙]]`,
+      `- 2020-01-01 从未结论 [[丁]]`,
+      `- ${day(5)} 年轻结论 [[notes/young.md]]`,
+      '- [superseded 2026-01-01] 退役旧结论 → [[notes/old.md]]',
+      '',
+    ].join('\n'), 'utf8')
+    return { c, dir }
+  }
+  /** 每个用例现建信号：全量跑时前面的用例可能耗时几十秒，describe 级的 AbortSignal.timeout 会提前到账 */
+  const env = (): { signal: AbortSignal } => ({ signal: AbortSignal.timeout(30_000) })
+
+  it('a. 信号开：band / lastRecall / recallDays 与 sidecar 一致，hot/warm/cold/never 各至少一条', async () => {
+    const { c, dir } = await buildFixture('nb-report-a', true)
+    try {
+      // 先真跑 zk_search / zk_recall 造信号（sidecar 由插件自己写：今天、search + recall 两类）
+      const searched = await tool(dir, 'zk_search').execute({ query: '热点独有标记' }, env()) as Record<string, unknown>
+      expect(Number(searched.count)).toBe(1)
+      const recalled = await tool(dir, 'zk_recall').execute({ query: '热点独有标记', budget: 200 }, env()) as Record<string, unknown>
+      expect((recalled.notes as unknown[]).length).toBeGreaterThanOrEqual(1)
+      // 再补上温 / 冷两条历史记录（日期相对今天推算，band 判据纯机械可核）
+      writeSignal(c, {
+        'notes/hot.md': { count: 2, last: day(0), days: [day(0)], queryKinds: ['search', 'recall'], title: '甲' },
+        'notes/warm.md': { count: 1, last: day(15), days: [day(15)], queryKinds: ['search'], title: '乙' },
+        'notes/cold.md': { count: 1, last: day(60), days: [day(60)], queryKinds: ['query'], title: '丙' },
+      })
+      const report = memoryReportLib.memoryReport(c)
+      expect(report.signalActive).toBe(true)
+      const byEntry = (needle: string) => report.entries.find((e) => e.entry.includes(needle))!
+      const hot = byEntry('热点结论')
+      expect(hot.band).toBe('hot')
+      expect(hot.lastRecall).toBe(day(0))
+      expect(hot.recallDays).toBe(1)
+      expect(hot.recallKinds).toBe(2)
+      expect(hot.entry).toBe(`${day(0)} 热点结论 [[notes/hot.md]]`)
+      expect(hot.words).toBe(memory.countWords(`- ${day(0)} 热点结论 [[notes/hot.md]]`))
+      expect(hot.sources).toEqual([{ target: 'notes/hot.md', status: 'live' }])
+      const warm = byEntry('温结论')
+      expect(warm.band).toBe('warm')
+      expect(warm.lastRecall).toBe(day(15))
+      // 标题式来源靠懒构建的本地索引解析（空索引解析不了才建）
+      expect(warm.sources).toEqual([{ target: '乙', status: 'live' }])
+      const cold = byEntry('冷结论')
+      expect(cold.band).toBe('cold')
+      expect(cold.lastRecall).toBe(day(60))
+      const neverR = byEntry('从未结论')
+      expect(neverR.band).toBe('never')
+      expect('lastRecall' in neverR).toBe(false)
+      expect(neverR.sources).toEqual([{ target: '丁', status: 'live' }])
+      // 年轻无召回：band 键不出现（太新），lastRecall 也不出现（无记录不编造）
+      const young = byEntry('年轻结论')
+      expect('band' in young).toBe(false)
+      expect('lastRecall' in young).toBe(false)
+      expect(young.ageDays).toBe(5)
+      // 退役行不算活条目：total 只数 5 条
+      expect(report.counts).toEqual({ total: 5, hot: 1, warm: 1, cold: 1, never: 1 })
+      // 淘汰顺序覆盖全部活条目，wouldFreeWords = order 内条目词数合计
+      expect(report.evictionPlan.order.length).toBe(5)
+      expect(report.evictionPlan.wouldFreeWords).toBe(
+        report.entries.reduce((sum, e) => sum + e.words, 0),
+      )
+      // 只报告不执行：磁盘上的 MEMORY.md 一个字没变
+      expect(fs.readFileSync(path.join(c.notebook, 'MEMORY.md'), 'utf8')).toContain('热点结论')
+    } finally { restore() }
+  })
+
+  it('a2. limit 钳 1–200、band 过滤只动 entries，counts 对全部活条目统计', async () => {
+    const { c } = await buildFixture('nb-report-a2', true)
+    try {
+      writeSignal(c, {
+        'notes/hot.md': { count: 1, last: day(0), days: [day(0)], queryKinds: ['search'], title: '甲' },
+      })
+      const clamped = memoryReportLib.memoryReport(c, { limit: 0 })
+      expect(clamped.entries.length).toBe(1)
+      expect(clamped.counts.total).toBe(5)
+      const wide = memoryReportLib.memoryReport(c, { limit: 500 })
+      expect(wide.entries.length).toBe(5)
+      const hotOnly = memoryReportLib.memoryReport(c, { band: 'hot' })
+      expect(hotOnly.entries.length).toBe(1)
+      expect(hotOnly.entries[0]!.band).toBe('hot')
+      expect(hotOnly.counts.total).toBe(5)
+      // limit / band 都不碰 counts 与 retireAdvice
+      expect(hotOnly.retireAdvice.length).toBe(memoryReportLib.memoryReport(c).retireAdvice.length)
+    } finally { restore() }
+  })
+
+  it('b. 信号关（或开着但空 sidecar）：整个输出无 band / lastRecall / recallDays / recallKinds 键', async () => {
+    const { c, dir } = await buildFixture('nb-report-b', false)
+    try {
+      const off = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
+      expect(off.signalActive).toBe(false)
+      expect(JSON.stringify(off)).not.toContain('"band"')
+      expect(JSON.stringify(off)).not.toContain('"lastRecall"')
+      expect(JSON.stringify(off)).not.toContain('"recallDays"')
+      expect(JSON.stringify(off)).not.toContain('"recallKinds"')
+      expect(off.counts).toEqual({ total: 5, hot: 0, warm: 0, cold: 0, never: 0 })
+      // 开关打开但没 sidecar：同样是空信号，输出结构不变
+      store.writeConfig({
+        notebooks: { default: { path: dir, structure: 'flat' } },
+        active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal',
+        defaultTags: [], aliasTools: false, recallSignal: true,
+      })
+      const emptySignal = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
+      expect(emptySignal.signalActive).toBe(false)
+      expect(JSON.stringify(emptySignal)).toBe(JSON.stringify(off))
+    } finally { restore() }
+  })
+
+  it('c. retireAdvice 与 zk_dream.retireCandidates 同一集合（先保证 zk 索引新鲜）', async () => {
+    const { c, dir } = await buildFixture('nb-report-c', true)
+    try {
+      writeSignal(c, {
+        'notes/hot.md': { count: 1, last: day(0), days: [day(0)], queryKinds: ['search'], title: '甲' },
+        'notes/warm.md': { count: 1, last: day(15), days: [day(15)], queryKinds: ['search'], title: '乙' },
+        'notes/cold.md': { count: 1, last: day(60), days: [day(60)], queryKinds: ['query'], title: '丙' },
+      })
+      await zk.indexNotebook(c)
+      const dreamed = await tool(dir, 'zk_dream').execute({ days: 7 }, env()) as Record<string, unknown>
+      const reported = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
+      expect(JSON.stringify(reported.retireAdvice)).toBe(JSON.stringify(dreamed.retireCandidates))
+      // 热点 / 温受 30 天召回保护；冷（60 天）无理由不候选；只有「从未」因 stale 进清单
+      const advice = reported.retireAdvice as Array<{ entry: string }>
+      expect(advice.length).toBe(1)
+      expect(advice[0]!.entry).toContain('从未结论')
+      expect(advice[0]!.reason).toBe('stale')
+    } finally { restore() }
+  })
+
+  it('d. 0 子进程探针：调用前后 execStats.calls 不变', async () => {
+    const { c, dir } = await buildFixture('nb-report-d', true)
+    try {
+      writeSignal(c, {
+        'notes/hot.md': { count: 1, last: day(0), days: [day(0)], queryKinds: ['search'], title: '甲' },
+      })
+      const reportTool = tool(dir, 'zk_memory_report')
+      const before = execLib.execStats.calls
+      await reportTool.execute({ band: 'warm' }, env())
+      const mid = execLib.execStats.calls
+      await reportTool.execute({}, env())
+      expect(mid).toBe(before)
+      expect(execLib.execStats.calls).toBe(before)
+    } finally { restore() }
+  })
+
+  it('e. 无 MEMORY.md / 空 notebook 不崩，entries 空数组', async () => {
+    const { c, dir } = await setup('nb-report-e')
+    try {
+      const report = memoryReportLib.memoryReport(c)
+      expect(report.entries).toEqual([])
+      expect(report.counts).toEqual({ total: 0, hot: 0, warm: 0, cold: 0, never: 0 })
+      expect(report.evictionPlan).toEqual({ wouldFreeWords: 0, order: [] })
+      expect(report.retireAdvice).toEqual([])
+      const out = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
+      expect(out.entries).toEqual([])
+      // render 也要能渲染空报告
+      const blocks = tool(dir, 'zk_memory_report').output.render({}, out)
+      expect(blocks[0]!.text).toContain('没有活条目可报告')
+    } finally { restore() }
+  })
+
+  it('f. 输出无损：undeclaredKeys 与 lossyPaths 均为空（信号开 / 关各跑一遍）', async () => {
+    const { c, dir } = await buildFixture('nb-report-f', true)
+    try {
+      writeSignal(c, {
+        'notes/hot.md': { count: 1, last: day(0), days: [day(0)], queryKinds: ['search'], title: '甲' },
+      })
+      const reportTool = tool(dir, 'zk_memory_report')
+      const on = await reportTool.execute({ band: 'all', limit: 2 }, env()) as Record<string, unknown>
+      expect(undeclaredKeys(on, reportTool.output.schema)).toEqual([])
+      expect(lossyPaths(on)).toEqual([])
+      // 条件出现的键真的只在条件成立时出现（limit 2 也能看到 band 与 lastRecall）
+      expect((on.entries as Array<Record<string, unknown>>).some((e) => 'band' in e)).toBe(true)
+      store.writeConfig({
+        notebooks: { default: { path: dir, structure: 'flat' } },
+        active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal',
+        defaultTags: [], aliasTools: false, recallSignal: false,
+      })
+      const off = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
+      expect(undeclaredKeys(off, reportTool.output.schema)).toEqual([])
+      expect(lossyPaths(off)).toEqual([])
+      // render：信号关闭且有条目时只说真话 —— 提一句 band / lastRecall 缺失
+      const blocks = reportTool.output.render({}, off)
+      expect(blocks[0]!.text).toContain('召回信号未开启')
+      expect(blocks[0]!.text).toContain('报告')
+    } finally { restore() }
   })
 })

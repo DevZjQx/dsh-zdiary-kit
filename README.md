@@ -12,7 +12,7 @@ README（本文）是导览与操作手册。实现口径、输出字段、边�
 
 | 想了解 | 看 |
 |---|---|
-| 16 个工具的参数、输出字段、每条守卫的边界 | [docs/features/zk-tools.md](docs/features/zk-tools.md) |
+| 17 个工具的参数、输出字段、每条守卫的边界 | [docs/features/zk-tools.md](docs/features/zk-tools.md) |
 | 记忆注入、预算与截断、`AGENTS.md` 模板 | [docs/features/memory.md](docs/features/memory.md) |
 | 内置 zk 安装、笔记本自举、group 收敛 | [docs/features/provisioning.md](docs/features/provisioning.md) |
 | 设置页字段与宿主 API | [docs/features/settings.md](docs/features/settings.md) |
@@ -479,7 +479,7 @@ zk-kit doctor                        # 自检：zk / 笔记本 / 模板 / group 
   浏览器半边 `client.ts` 零 import，`postbuild` 把 tsc 补的 `export {}` 删掉，并检查没有顶层声明
   （DSH 会把多个插件的 `client.js` 拼进同一个 combo 脚本，顶层 `const` / `function` 会撞名导致插件不激活）。
 - `bun run typecheck` · `bun run build` · `bun run test`（真起 zk）·
-  `bun run smoke`（加载 dist：16 个内置工具各跑一遍 + 12 条路由（设置 8 + 只读 4）都发真实请求（`/install` 只验非法版本，不下载），并检查输出 schema 在 DSH 支持的子集内）·
+  `bun run smoke`（加载 dist：17 个内置工具各跑一遍 + 12 条路由（设置 8 + 只读 4）都发真实请求（`/install` 只验非法版本，不下载），并检查输出 schema 在 DSH 支持的子集内）·
   `bun run docs`（把 README / docs 里 `zk-kit …` 代码块在临时 vault 上逐条真跑；`smoke` 末尾会带上）·
   `bun run fixture`（生成 1k / 10k 规模夹具；库规模 / 链接密度与各用例的 10k 实测、复跑方法见 `docs/bench-baseline.md`；
   `--links-per-note` 决定链接密度 —— 建索引成本主要花在链接上，产出目录自带 `.zk/config.toml`，进去 `zk index` 即可）·
@@ -517,7 +517,7 @@ src/
 │   ├── dsh.ts                    # 宿主契约（纯类型，编译后为空）
 │   └── exec.ts / http.ts / json-file.ts
 ├── features/
-│   ├── zk-tools/feature.ts       # 16 个内置工具 + [alias] 别名工具
+│   ├── zk-tools/feature.ts       # 17 个内置工具 + [alias] 别名工具
 │   ├── settings/                 # 宿主 API + 浏览器 section
 │   └── readonly/                 # 只读视图：GET-only 路由 + Web 1.0 渲染（无 JS）
 └── cli.ts                        # zk-kit 命令行

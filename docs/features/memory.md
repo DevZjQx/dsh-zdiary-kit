@@ -33,6 +33,10 @@
   别的会话切了默认值不会把已开的会话换库，裸装配才退回进程工作区 + 全局默认
 - `zk_context` 工具：同一份 payload（含 `ratio` 用量），给「宿主没有 `systemPrompt`」和「人想核对被截断了什么」用；
   另返回 `notebooks`（名字 / 路径 / 结构 / 当前），没有提示注入时模型也能发现已配置的库
+- `zk_memory_report` 工具：MEMORY 条目级 utility 报告（只报告不执行，`lib/memory-report.ts`）——
+  每条活条目的日期 / 词数 / band（热 7 天内被召回、温 30 天内、冷更久、从未 = 无记录且超 30 天）/ 来源状态，
+  加淘汰顺序预告（与 `dropCandidates` 同一套排序）与退役候选（与 `zk_dream.retireCandidates` 同一份机械规则，`lib/retire.ts`）；
+  纯本地读、0 个 zk 子进程；召回信号关闭时 band / lastRecall 整体缺失（没观测 ≠ 没人用）
 - 设置页「记忆」：注入预算、人格上限；「目录与 group」：归档目录。
   快照里带 `memory.words/budget/truncatedWords/retiredWords/persona` 状态行；自检多一项「角色人格」
 
