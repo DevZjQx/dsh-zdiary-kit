@@ -14,7 +14,8 @@ import path from 'node:path'
 import type { Config } from '../../config/store.ts'
 import { config, notebookInfos, selectNotebook } from '../../config/store.ts'
 import { configFor, pinSession, sessionNotebook, sessionState } from '../../config/session.ts'
-import type { ToolsLike, ToolDefinitionLike, ContentBlockLike, ToolRunContextLike } from '../../lib/dsh.ts'
+import type { SkillsLike, ToolsLike, ToolDefinitionLike, ContentBlockLike, ToolRunContextLike } from '../../lib/dsh.ts'
+import { disposeRegistrations, registerSkillSurface } from './skill-surface.ts'
 import { defaultNotebook, expandHome, processWorkspace, resolveInWorkspace } from '../../config/paths.ts'
 import { S, validateArgs } from '../../lib/tool.ts'
 import type { SchemaNode } from '../../lib/tool.ts'
@@ -637,7 +638,7 @@ function aliasTool(alias: AliasDefinition, workspaceOf: WorkspaceOf): ToolDefini
   }, workspaceOf)
 }
 
-export function buildTools(workspaceOf: WorkspaceOf = () => processWorkspace()): ToolDefinitionLike[] {
+function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
   const t = (spec: ToolSpec): ToolDefinitionLike => def(spec, workspaceOf)
   const builtins: ToolDefinitionLike[] = [
     t({
@@ -2452,11 +2453,26 @@ export function buildTools(workspaceOf: WorkspaceOf = () => processWorkspace()):
         .map((alias) => aliasTool(alias, workspaceOf))
     }
   } catch { /* 内置工具照常注册 */ }
+  return { builtins, aliases }
+}
+
+export function buildTools(workspaceOf?: WorkspaceOf): ToolDefinitionLike[] {
+  const { builtins, aliases } = buildToolGroups(workspaceOf)
   return [...builtins, ...aliases]
 }
 
-/** 注册全部工具，返回撤销函数（workspaceOf 由 app 注入：会话 cwd 优先） */
-export function registerZkTools(tools: ToolsLike, workspaceOf?: WorkspaceOf): () => void {
-  const disposers = buildTools(workspaceOf).map((definition) => tools.register(definition))
-  return () => { for (const dispose of disposers) { try { dispose() } catch { /* 已卸载 */ } } }
+/** 只清理本次注册拿到的 disposer；单个名字冲突不拖垮其他工具。 */
+export function registerZkTools(tools: ToolsLike, workspaceOf: WorkspaceOf, skills?: SkillsLike, scopedLoaders = false) {
+  const { builtins, aliases } = buildToolGroups(workspaceOf)
+  const surface = skills && registerSkillSurface(tools, skills, builtins, workspaceOf, scopedLoaders)
+  const disposers = surface ? [surface.dispose] : []
+  for (const tool of surface ? aliases : [...builtins, ...aliases]) {
+    try {
+      if (tools.get?.(tool.name)) throw new Error('同名工具已注册')
+      disposers.push(tools.register(tool))
+    } catch (err) {
+      console.warn(`[zdiary] ${tool.name} 注册失败：${String(err)}`)
+    }
+  }
+  return { skillFirst: !!surface, dispose() { disposeRegistrations(disposers) } }
 }

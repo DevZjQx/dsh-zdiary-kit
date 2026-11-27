@@ -36,8 +36,36 @@ export interface ToolDefinitionLike {
   execute: (args: unknown, exec: ToolRunContextLike) => Promise<unknown>
 }
 
+export interface ToolActivationContextLike extends ToolRunContextLike {
+  agent: NonNullable<ToolRunContextLike['agent']>
+  signal: AbortSignal
+}
+
+export interface ToolRegistrationOptionsLike {
+  when?: (context: ToolActivationContextLike) => boolean | Promise<boolean>
+}
+
 export interface ToolsLike {
-  register(definition: ToolDefinitionLike): () => void
+  register(definition: ToolDefinitionLike, options?: ToolRegistrationOptionsLike): () => void
+  get?(name: string, scope?: ToolRunContextLike['agent']): ToolDefinitionLike | undefined
+  executable?(name: string, scope?: ToolRunContextLike['agent']): ToolDefinitionLike | undefined
+  /** 0.2.2-rc.5 的逐步选择能力。插件只检测，不自行调用。 */
+  resolve?(context: ToolActivationContextLike): Promise<unknown>
+}
+
+export interface SkillRegistrationLike {
+  name: string
+  description: string
+  content: string
+  source: string
+  provider: string
+  invocation: { modelInvocable: boolean; userInvocable: boolean }
+}
+
+export interface SkillsLike {
+  register(skill: SkillRegistrationLike): () => void
+  get(name: string, options: { cwd: string; scope?: ToolRunContextLike['agent']; signal?: AbortSignal }):
+    Promise<SkillRegistrationLike | undefined>
 }
 
 export interface ConnectionLike {

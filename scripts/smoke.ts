@@ -181,7 +181,7 @@ const postJson = async (p: string, payload: unknown = {}) => {
 }
 
 const settings = await getJson('/settings')
-if (!settings.config || (settings.zk as { found: boolean }).found !== true) throw new Error('settings 快照不对')
+if ((settings.config as { skillFirst?: boolean }).skillFirst !== false || (settings.zk as { found: boolean }).found !== true) throw new Error('settings 快照不对')
 const structure0 = settings.structure as { mode: string; ready: boolean; missing: string[] }
 if (structure0.mode !== 'flat' || !structure0.ready) throw new Error('settings 快照里的结构状态不对：' + JSON.stringify(structure0))
 const memory0 = settings.memory as { budget: number; words: number }
@@ -356,9 +356,13 @@ if (conflict.config?.memoryBudgetWords !== 700) throw new Error('409 没带回�
 const retried = await fetch(base + '/settings', {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ stamp: conflict.stamp, config: { memoryBudgetWords: 500 } }),
+  body: JSON.stringify({ stamp: conflict.stamp, config: { memoryBudgetWords: 500, skillFirst: true } }),
 })
 if (!retried.ok) throw new Error('带最新 stamp 的保存失败了：HTTP ' + retried.status)
+const saved = await retried.json() as { config?: { skillFirst?: boolean }; warn?: string }
+if (saved.config?.skillFirst !== true || !saved.warn?.includes('重载插件') || tools.length !== 17) {
+  throw new Error('技能优先没有保存为启动配置：' + JSON.stringify(saved))
+}
 console.log('[POST /settings] 过期 stamp = 409 ✓ · 最新 stamp 重存 ✓')
 
 server.close()

@@ -45,6 +45,8 @@
 唯一的例外是 `zk_memory_write`：它按机械门只往末尾追加一条调用方给的结论，并往 `DREAMS.md` 追加改前摘要与 diff；
 不替换 / 合并 / 改写已有条目，也不自动判断该写什么，语义判断仍在调用方。
 
+**技能优先时的操作顺序。** [技能优先](zk-tools.md#技能优先) 不改用户模板或记忆注入。先加载 `zdiary`；周审选 `review`，用只读 `zk_lint` → `zk_dream` 收集材料，交给人裁决。需要写记忆时再选 `memory`：核对本会话固定的笔记本、预算与来源原文，仅用 `zk_memory_write` 预演，确认后带预演的 `expect_stamp` 写入。不支持的改写应交给人处理。
+
 **人格层。** `PERSONA.md` 与 `MEMORY.md` 同级：根目录 meta，人类所有，
 `zk_append` / `zk_new` / `zk_link` / `zk_supersede` 一律拒绝写入或搬移。
 **缺文件 = 未启用，不报错**（payload 不多一个词，0.9 的库逐字一致）；`doctor` 给一条 `·`（不算装坏），

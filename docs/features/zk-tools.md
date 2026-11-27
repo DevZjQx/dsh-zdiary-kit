@@ -24,7 +24,15 @@
 
 **Depends on.** `config/session`（会话固定的笔记本 → 配置；每次调用现读，设置页改完立刻生效）、`lib/notebook`、`lib/zk`、`lib/alias`、`lib/memory`、`lib/tool`。
 
-**Public surface.** `buildTools()`（按默认工作区的笔记本配置构建，测试用）与 `registerZkTools(tools)`（返回撤销函数）。
+**注册.** `buildTools()` 构建原有定义供测试使用；插件加载时注册工具并持有撤销函数。
+
+## 技能优先
+
+`skillFirst` 默认关闭，保存后须重载插件或重启 DSH。需要支持逐步工具选择（例如 DSH 0.2.2-rc.5）和可用的 `skill` 加载器。DSH 0.2.1-rc.5 或无技能服务的宿主仍注册全部内置工具，不启用 `zdiary_open`；已启用时若当前会话看不到加载器、选择器或本插件的 `zdiary` 技能，该会话退回全量，仍受宿主自己的工具限制。
+
+先用 `skill` 加载 `zdiary`（也可在支持的宿主输入 `/zdiary`），再用 `zdiary_open` 选一个工作流：`read`（检索）、`write`（笔记与日记）、`memory`（记忆写入）、`review`（只读周审）、`notebook`（查看或切库）。加载技能不会开放工具；选择器只记录选择，不执行笔记操作。选中的原工具从下一步起可调用，多次选择取并集。17 个内置工具的参数、返回格式与业务守卫不变；别名不参与选择，仍由 `aliasTools` 单独控制。
+
+选择按会话 ID 隔离，在 `$DSH_HOME/zdiary/workflows/` 下保存哈希目录与空的工作流标记（默认 `~/.dsh/zdiary/workflows/`），不写笔记本或会话 pin。恢复相同 ID 的会话会沿用标记；新会话和分叉不继承。若本地写入失败，仅在本次插件加载期间保留选择；重载或状态丢失后重新选择。不要用 shell 或 CLI 代替尚未开放的工具。
 
 **稳定 ID.**
 `zk_new` 建完笔记后在 frontmatter 写一个 10 位十六进制 `id`（`newNoteId()`，`lib/zk.ts`）：

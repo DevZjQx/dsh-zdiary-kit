@@ -153,6 +153,7 @@ export function registerSettings({ route, isTrusted }: SettingsDeps): void {
       throw err
     }
     const warn: string[] = []
+    if (next.skillFirst !== before.skillFirst) warn.push('技能优先已保存：重载插件或重启 DSH 后生效')
     // 切换即就绪：active 变了就顺手建好目标笔记本（ensureNotebook 幂等）；
     // 失败只进 warn —— 保存本身已生效。改路径不算切换，不在这里建目录（防手滑）。
     let initFailed = false

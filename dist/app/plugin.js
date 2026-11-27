@@ -118,9 +118,15 @@ export default {
             return sessionWorkspace(exec, sessions) ?? processWorkspace();
         };
         const tools = service(ctx, 'tools');
+        let skillFirst = false;
         if (tools && typeof tools.register === 'function') {
             try {
-                disposers.push(registerZkTools(tools, workspaceOf));
+                const preferSkill = config().skillFirst;
+                const registrations = registerZkTools(tools, workspaceOf, preferSkill ? service(ctx, 'skills') : undefined, preferSkill && !!service(ctx, 'agentPresets'));
+                disposers.push(registrations.dispose);
+                skillFirst = registrations.skillFirst;
+                if (preferSkill && !skillFirst)
+                    console.warn('[zdiary] 技能优先不可用：保留全量内置工具');
             }
             catch (err) {
                 try {
@@ -160,7 +166,7 @@ export default {
                 const workspace = sessionWorkspace(assemble, sessions) ?? processWorkspace();
                 const cfg = configFor(workspace, assemble?.agent?.id);
                 const others = Object.keys(cfg.notebooks).filter((name) => name !== cfg.active);
-                const extra = others.length ? `；另有：${others.join('、')}（zk_use 切换本会话）` : '';
+                const extra = others.length ? `；另有：${others.join('、')}（${skillFirst ? '按本会话可用的知识库工具显式切换' : 'zk_use 切换本会话'}）` : '';
                 // 配置 flat、盘上却是分层目录：新建笔记会静默落到 notes/ 根（无模板、随机文件名）。
                 // 把这一句写进每轮注入，agent 写之前就能看见（只报告，不改结构）。
                 const st = structureStatus(cfg);
@@ -301,7 +307,7 @@ export default {
         });
         try {
             const cfg = config();
-            console.log(`[zdiary] 已挂载：zk_* 工具 · 笔记本 ${cfg.notebook} · 配置 ${CFG_FILE}`);
+            console.log(`[zdiary] 已挂载：${skillFirst ? '技能优先' : 'zk_* 工具'} · 笔记本 ${cfg.notebook} · 配置 ${CFG_FILE}`);
         }
         catch { /* 日志失败不影响插件 */ }
     },

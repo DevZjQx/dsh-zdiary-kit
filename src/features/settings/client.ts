@@ -40,6 +40,7 @@ interface ZkConfig {
   maxReadChars: number
   /** 是否把 .zk/config.toml 的 [alias] 注册成 zk_<名> 工具（默认 false） */
   aliasTools: boolean
+  skillFirst: boolean
   /** 是否记录召回信号 sidecar（默认 false；不记查询词 / 正文 / 不上报） */
   recallSignal: boolean
   memoryBudgetWords: number
@@ -162,6 +163,7 @@ interface Field {
       { group: '记忆', key: 'recallSignal', label: '记录召回信号', hint: '默认关闭。打开后把 zk_search / zk_query / zk_recall 命中的笔记按 path 聚合进 .zk/dsh-recall.json（哪篇 / 哪天 / 哪类检索），供 topCited 排序、退役保护、同日淘汰与周审审计抽样使用。只存聚合计数，不记查询词、不记正文、不上报；关掉时不读不写，输出与老版一致', type: 'bool' },
       { group: '写入', key: 'defaultTagsText', label: '默认标签', hint: '新笔记自动追加的标签，逗号分隔，不带 #（可空）' },
       { group: '写入', key: 'maxReadChars', label: '单次读取上限（字符）', hint: '默认 20000；zk-kit read 与别名工具的输出超了会截断并明确告知模型' },
+      { group: '工具', key: 'skillFirst', label: '技能优先', hint: '默认关闭。开启后保存并重载插件（或重启 DSH）；支持的会话先加载 zdiary 技能，再按需开放内置工具。旧版宿主或没有可用技能加载器时仍提供全部内置工具。已开放的工作流随原会话恢复；本地状态不可用时重新选择。别名不受影响。', type: 'bool' },
       { group: '工具', key: 'graphBudgetNotes', label: '全图统计上限（篇）', hint: '库超过这个篇数时不再建全图统计入链：zk_dream 跳过入链统计（graphSkipped），zk_lint 的单向链接改按篇反查。默认 2000（0-10000，0 = 永不建全图）；上限 = 单次扫描上限，再高等于总是建全图。全图在 10k 上要 26–31 秒，调高前先确认等得起' },
       { group: '工具', key: 'aliasTools', label: '把 [alias] 注册成工具', hint: '默认关闭。打开后，加载插件时把各笔记本 .zk/config.toml 的 [alias] 里未注释的别名注册成 zk_<名>，模型可以像调内置工具一样调它们。\n别名是 $SHELL -c 执行的任意命令 —— 打开等于把这些命令交给 agent，只在你信得过 config.toml 内容时开。\n交互式命令（edit / 带 --interactive）会卡到超时，不适合当工具。改完要重载插件（或重启 DSH）才会出现在工具列表里', type: 'bool' },
       { group: 'zk', key: 'zkPath', label: 'zk 路径（可空）', hint: '空 = 自动找：配置 → $ZK_BIN → PATH → 插件内置（~/.dsh/zdiary/bin）' },

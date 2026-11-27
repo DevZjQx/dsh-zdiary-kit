@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, notebookInfos, selectNotebook } from '../../config/store.js';
 import { configFor, pinSession, sessionNotebook, sessionState } from '../../config/session.js';
+import { disposeRegistrations, registerSkillSurface } from './skill-surface.js';
 import { defaultNotebook, expandHome, processWorkspace, resolveInWorkspace } from '../../config/paths.js';
 import { S, validateArgs } from '../../lib/tool.js';
 import { NOTE_KINDS, NOTE_TYPE_VALUES, ensureNotebook, newNoteDir } from '../../lib/notebook.js';
@@ -516,7 +517,7 @@ function aliasTool(alias, workspaceOf) {
         },
     }, workspaceOf);
 }
-export function buildTools(workspaceOf = () => processWorkspace()) {
+function buildToolGroups(workspaceOf = () => processWorkspace()) {
     const t = (spec) => def(spec, workspaceOf);
     const builtins = [
         t({
@@ -2278,15 +2279,26 @@ export function buildTools(workspaceOf = () => processWorkspace()) {
         }
     }
     catch { /* 内置工具照常注册 */ }
+    return { builtins, aliases };
+}
+export function buildTools(workspaceOf) {
+    const { builtins, aliases } = buildToolGroups(workspaceOf);
     return [...builtins, ...aliases];
 }
-/** 注册全部工具，返回撤销函数（workspaceOf 由 app 注入：会话 cwd 优先） */
-export function registerZkTools(tools, workspaceOf) {
-    const disposers = buildTools(workspaceOf).map((definition) => tools.register(definition));
-    return () => { for (const dispose of disposers) {
+/** 只清理本次注册拿到的 disposer；单个名字冲突不拖垮其他工具。 */
+export function registerZkTools(tools, workspaceOf, skills, scopedLoaders = false) {
+    const { builtins, aliases } = buildToolGroups(workspaceOf);
+    const surface = skills && registerSkillSurface(tools, skills, builtins, workspaceOf, scopedLoaders);
+    const disposers = surface ? [surface.dispose] : [];
+    for (const tool of surface ? aliases : [...builtins, ...aliases]) {
         try {
-            dispose();
+            if (tools.get?.(tool.name))
+                throw new Error('同名工具已注册');
+            disposers.push(tools.register(tool));
         }
-        catch { /* 已卸载 */ }
-    } };
+        catch (err) {
+            console.warn(`[zdiary] ${tool.name} 注册失败：${String(err)}`);
+        }
+    }
+    return { skillFirst: !!surface, dispose() { disposeRegistrations(disposers); } };
 }
