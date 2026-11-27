@@ -121,8 +121,7 @@ export default {
       try {
         const preferSkill = config().skillFirst
         const registrations = registerZkTools(tools, workspaceOf,
-          preferSkill ? service<SkillsLike>(ctx, 'skills') : undefined,
-          preferSkill && !!service(ctx, 'agentPresets'))
+          preferSkill ? service<SkillsLike>(ctx, 'skills') : undefined)
         disposers.push(registrations.dispose)
         skillFirst = registrations.skillFirst
         if (preferSkill && !skillFirst) console.warn('[zdiary] 技能优先不可用：保留全量内置工具')

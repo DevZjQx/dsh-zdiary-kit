@@ -119,14 +119,15 @@ describe('技能优先的宿主注册', () => {
     async execute() {},
   } as unknown as Tool
 
-  async function mount(opts: { old?: boolean; noLoader?: boolean; noSkills?: boolean; scoped?: boolean;
+  async function mount(opts: { old?: boolean; noLoader?: boolean; noSkills?: boolean; scoped?: boolean; lateLoader?: boolean;
       failOnce?: string; collision?: Tool; skillCollision?: boolean } = {}) {
     const plugin = (await import('../src/app/plugin.ts')).default
     const registry = new Map<string, { tool: Tool; when?: When }>()
-    if (!opts.noLoader && !opts.scoped) registry.set('skill', { tool: loader })
+    if (!opts.noLoader && !opts.scoped && !opts.lateLoader) registry.set('skill', { tool: loader })
     if (opts.collision) registry.set(opts.collision.name, { tool: opts.collision })
+    let scopedLoaderReady = !!opts.scoped
     const get = (name: string, agent?: Agent) => name === 'skill' && agent?.id === 'without-loader' ? undefined
-      : name === 'skill' && opts.scoped && agent?.id ? loader : registry.get(name)?.tool
+      : name === 'skill' && scopedLoaderReady && agent?.id ? loader : registry.get(name)?.tool
     const resolve = async (agent: Agent) => {
       const ctx = { agent, signal }
       const admitted = new Map<string, Tool>()
@@ -161,10 +162,11 @@ describe('技能优先的宿主注册', () => {
     plugin.apply({ get: (name) => services[name as keyof typeof services], effect: (fn) => {
       const dispose = fn(); if (dispose) disposers.push(dispose)
     } } as import('../src/lib/dsh.ts').PluginContext)
-    return { get, resolve, skills, close() { for (const dispose of disposers.reverse()) dispose() } }
+    return { get, resolve, skills, readyLoader() { scopedLoaderReady = true },
+      close() { for (const dispose of disposers.reverse()) dispose() } }
   }
 
-  test('默认全量；开关只在加载时读取，旧宿主或缺技能入口不注册技能和选择器', async () => {
+  test('默认全量；开关只在加载时读取，旧宿主或缺技能服务时跳过注册', async () => {
     expect(store.normalizeConfig({}).skillFirst).toBe(false)
     expect(store.normalizeConfig({ skillFirst: 'yes' }).skillFirst).toBe(false)
     expect(store.normalizeConfig({ skillFirst: 'true' }).skillFirst).toBe(true)
@@ -173,7 +175,7 @@ describe('技能优先的宿主注册', () => {
     try {
       expect(store.writeConfig({ skillFirst: true }).skillFirst).toBe(true)
       expect((await off.resolve(agent)).names()).toEqual(names)
-      for (const opts of [{ old: true }, { noLoader: true }, { noSkills: true }, { collision: { ...loader, parameters: { properties: { query: { type: 'string' } } } } }]) {
+      for (const opts of [{ old: true }, { noSkills: true }]) {
         const host = await mount(opts)
         try {
           expect((await host.resolve(agent)).names()).toEqual(names)
@@ -182,6 +184,35 @@ describe('技能优先的宿主注册', () => {
         } finally { host.close() }
       }
     } finally { off.close(); store.writeConfig({ skillFirst: false }) }
+  })
+
+  test('无技能加载器或同名加载器契约不兼容时，每步保留全量工具', async () => {
+    store.writeConfig({ skillFirst: true })
+    try {
+      for (const opts of [{ noLoader: true }, { collision: { ...loader, parameters: { properties: { query: { type: 'string' } } } } }]) {
+        const host = await mount(opts)
+        try {
+          expect((await host.resolve({ id: 'unusable-loader' })).names()).toEqual(names)
+          expect((await host.skills.get())?.provider).toBe('dsh-zdiary-kit')
+        } finally { host.close() }
+      }
+    } finally { store.writeConfig({ skillFirst: false }) }
+  })
+
+  test('Agent scope 技能入口晚于插件就绪时，下一步自动启用技能优先', async () => {
+    store.writeConfig({ skillFirst: true })
+    const host = await mount({ lateLoader: true })
+    const agent = { id: 'skill-first-late-loader' }
+    try {
+      expect((await host.resolve(agent)).names()).toEqual(names)
+      host.readyLoader()
+      expect(host.get('skill')).toBeUndefined()
+      const first = await host.resolve(agent)
+      expect(first.names()).toEqual(['zdiary_open'])
+      await first.get('zdiary_open')!.execute({ workflow: 'read' }, { agent, signal })
+      expect((await host.resolve(agent)).names()).toEqual(['zdiary_open', 'zk_context', 'zk_query', 'zk_recall', 'zk_search', 'zk_walk'])
+      expect((await host.resolve({ id: 'without-loader' })).names()).toEqual(names)
+    } finally { host.close(); store.writeConfig({ skillFirst: false }) }
   })
 
   test('工作流下一步累加、会话隔离、继续使用原工具契约与笔记本 pin、重载后恢复', async () => {

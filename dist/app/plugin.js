@@ -122,7 +122,7 @@ export default {
         if (tools && typeof tools.register === 'function') {
             try {
                 const preferSkill = config().skillFirst;
-                const registrations = registerZkTools(tools, workspaceOf, preferSkill ? service(ctx, 'skills') : undefined, preferSkill && !!service(ctx, 'agentPresets'));
+                const registrations = registerZkTools(tools, workspaceOf, preferSkill ? service(ctx, 'skills') : undefined);
                 disposers.push(registrations.dispose);
                 skillFirst = registrations.skillFirst;
                 if (preferSkill && !skillFirst)

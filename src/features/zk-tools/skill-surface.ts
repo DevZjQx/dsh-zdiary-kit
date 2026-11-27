@@ -51,7 +51,7 @@ function hasMarker(file: string): boolean {
   } catch { return false }
 }
 
-export function registerSkillSurface(tools: ToolsLike, skills: SkillsLike, builtins: ToolDefinitionLike[], workspaceOf: WorkspaceOf, scopedLoaders: boolean) {
+export function registerSkillSurface(tools: ToolsLike, skills: SkillsLike, builtins: ToolDefinitionLike[], workspaceOf: WorkspaceOf) {
   if (typeof tools.resolve !== 'function' || typeof tools.get !== 'function' ||
       typeof skills.register !== 'function' || typeof skills.get !== 'function') return
   const get = tools.get.bind(tools)
@@ -60,9 +60,7 @@ export function registerSkillSurface(tools: ToolsLike, skills: SkillsLike, built
   let live = true
   const dispose = () => { live = false; volatile.clear(); disposeRegistrations(disposers) }
   try {
-    // Web 的 loader 由 preset 挂在 Agent scope，不在全局视图。逐步按实际 scope 验证。
-    const globalLoader = get('skill')
-    if (!scopedLoaders && !isSkillLoader(globalLoader)) return
+    // Web 的 loader 随 preset 稍后进入 Agent scope，由 usable 每步检查实际入口。
     for (const name of ['zdiary_open', ...builtins.map(tool => tool.name)]) {
       if (get(name)) throw new Error(`${name} 已注册`)
     }

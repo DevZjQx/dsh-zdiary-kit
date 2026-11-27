@@ -2286,9 +2286,9 @@ export function buildTools(workspaceOf) {
     return [...builtins, ...aliases];
 }
 /** 只清理本次注册拿到的 disposer；单个名字冲突不拖垮其他工具。 */
-export function registerZkTools(tools, workspaceOf, skills, scopedLoaders = false) {
+export function registerZkTools(tools, workspaceOf, skills) {
     const { builtins, aliases } = buildToolGroups(workspaceOf);
-    const surface = skills && registerSkillSurface(tools, skills, builtins, workspaceOf, scopedLoaders);
+    const surface = skills && registerSkillSurface(tools, skills, builtins, workspaceOf);
     const disposers = surface ? [surface.dispose] : [];
     for (const tool of surface ? aliases : [...builtins, ...aliases]) {
         try {

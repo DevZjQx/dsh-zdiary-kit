@@ -49,7 +49,7 @@ function hasMarker(file) {
         return false;
     }
 }
-export function registerSkillSurface(tools, skills, builtins, workspaceOf, scopedLoaders) {
+export function registerSkillSurface(tools, skills, builtins, workspaceOf) {
     if (typeof tools.resolve !== 'function' || typeof tools.get !== 'function' ||
         typeof skills.register !== 'function' || typeof skills.get !== 'function')
         return;
@@ -59,10 +59,7 @@ export function registerSkillSurface(tools, skills, builtins, workspaceOf, scope
     let live = true;
     const dispose = () => { live = false; volatile.clear(); disposeRegistrations(disposers); };
     try {
-        // Web 的 loader 由 preset 挂在 Agent scope，不在全局视图。逐步按实际 scope 验证。
-        const globalLoader = get('skill');
-        if (!scopedLoaders && !isSkillLoader(globalLoader))
-            return;
+        // Web 的 loader 随 preset 稍后进入 Agent scope，由 usable 每步检查实际入口。
         for (const name of ['zdiary_open', ...builtins.map(tool => tool.name)]) {
             if (get(name))
                 throw new Error(`${name} 已注册`);
