@@ -265,6 +265,34 @@ describe('技能优先的宿主注册', () => {
     } finally { host.close(); store.writeConfig({ skillFirst: false }) }
   })
 
+  test('read_write 一次选择读写并集，下一步生效并在重载后恢复', async () => {
+    const agent = { id: 'skill-first-read-write' }
+    const other = { id: 'skill-first-read-write-other' }
+    const expected = ['zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_context',
+      'zk_use', 'zk_new', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede', 'zk_rename']
+    const visible = ['zdiary_open', ...expected].sort()
+    store.writeConfig({ skillFirst: true })
+    const host = await mount()
+    try {
+      const first = await host.resolve(agent)
+      expect(first.names()).toEqual(['zdiary_open'])
+      const open = first.get('zdiary_open')!
+      const args = { workflow: 'read_write' }
+      const result = await open.execute(args, { agent, signal })
+      expect(result).toEqual({ ...args, tools: expected, persisted: true })
+      expect(toolLib.validateArgs(open.output!.schema!, result)).toEqual([])
+      expect(await open.execute(args, { agent, signal })).toEqual(result)
+      expect(first.names()).toEqual(['zdiary_open'])
+      expect((await host.resolve(agent)).names()).toEqual(visible)
+      expect((await host.resolve(other)).names()).toEqual(['zdiary_open'])
+      host.close()
+      const resumed = await mount()
+      try {
+        expect((await resumed.resolve(agent)).names()).toEqual(visible)
+      } finally { resumed.close() }
+    } finally { host.close(); store.writeConfig({ skillFirst: false }) }
+  })
+
   test('部分失败或重名时不遗留隐藏工具，不删除外来注册', async () => {
     const agent = { id: 'skill-first-collision' }
     store.writeConfig({ skillFirst: true })

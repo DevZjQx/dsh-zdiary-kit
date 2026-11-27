@@ -11,13 +11,17 @@ const workflows = {
     notebook: ['zk_use', 'zk_context', 'zk_stats'],
 };
 const routes = Object.keys(workflows);
+const readWrite = 'read_write';
+function toolsFor(selected) {
+    return new Set(selected.flatMap(route => workflows[route]));
+}
 const skill = {
     name: 'zdiary', source: 'runtime', provider: 'dsh-zdiary-kit',
     invocation: { modelInvocable: true, userInvocable: true },
     description: '知识库：查找笔记与来源、写笔记或日记、维护记忆、每周检查或切换笔记本时加载。',
     content: `# zdiary 知识库工作流
 
-加载本技能只提供指引。调用 \`zdiary_open({ workflow: "…" })\` 选一个工作流，等下一步工具出现再调用；需要时可追加选择。恢复会话后若工具缺失，重新选择。如果没有选择器，直接使用当前可见的原工具。用原工具完成操作，不绕到 shell 或 CLI。
+调用 \`zdiary_open({ workflow: "…" })\` 选工作流；需要先查再写时，用 \`zdiary_open({ workflow: "${readWrite}" })\` 一次开放读写工具。
 
 ${routes.map(route => `- \`${route}\`：${workflows[route].map(name => `\`${name}\``).join('、')}`).join('\n')}
 
@@ -64,7 +68,7 @@ export function registerSkillSurface(tools, skills, builtins, workspaceOf) {
             if (get(name))
                 throw new Error(`${name} 已注册`);
         }
-        const workflowSchema = S.enum('工作流', routes);
+        const workflowSchema = S.enum('工作流', [...routes, readWrite]);
         const parameters = S.obj('选择工作流', { workflow: workflowSchema }, ['workflow']);
         async function usable(exec) {
             try {
@@ -91,8 +95,7 @@ export function registerSkillSurface(tools, skills, builtins, workspaceOf) {
                     const id = ctx.agent.id;
                     const dir = markerDir(id);
                     const selected = volatile.get(id);
-                    return new Set(routes.filter(route => selected?.has(route) || hasMarker(path.join(dir, route)))
-                        .flatMap(route => workflows[route]));
+                    return toolsFor(routes.filter(route => selected?.has(route) || hasMarker(path.join(dir, route))));
                 })();
                 steps.set(ctx, step);
             }
@@ -120,23 +123,25 @@ export function registerSkillSurface(tools, skills, builtins, workspaceOf) {
                 if (!live || !id)
                     throw new Error('拿不到当前会话 id，或工具已卸载');
                 const { workflow } = args;
+                const routesToOpen = workflow === readWrite ? ['read', 'write'] : [workflow];
                 const dir = markerDir(id);
-                const file = path.join(dir, workflow);
-                let persisted = false;
-                try {
-                    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-                    fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
-                    persisted = true;
-                }
-                catch (err) {
-                    persisted = err.code === 'EEXIST' && hasMarker(file);
-                    if (!persisted) {
+                let persisted = true;
+                for (const route of routesToOpen) {
+                    const file = path.join(dir, route);
+                    try {
+                        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+                        fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+                    }
+                    catch (err) {
+                        if (err.code === 'EEXIST' && hasMarker(file))
+                            continue;
+                        persisted = false;
                         const selected = volatile.get(id) ?? new Set();
-                        selected.add(workflow);
+                        selected.add(route);
                         volatile.set(id, selected);
                     }
                 }
-                return { workflow, tools: workflows[workflow], persisted };
+                return { workflow, tools: [...toolsFor(routesToOpen)], persisted };
             },
         };
         disposers.push(skills.register(skill));
