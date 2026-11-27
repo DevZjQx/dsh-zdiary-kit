@@ -98,8 +98,6 @@ const SORT_TERMS: Record<string, string> = {
   'created-asc': 'created+',
   'modified-desc': 'modified-',
   'title-asc': 'title',
-  // 只给只读视图的「随机」用：工具层不暴露随机排序（同样的调用两次结果不同，不适合当检索参数）
-  'random': 'random',
 }
 
 /** ISO 时间 → 本地日期 YYYY-MM-DD（zk 给的是 UTC，别拿它当日历） */

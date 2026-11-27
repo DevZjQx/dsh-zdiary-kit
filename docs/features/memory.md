@@ -33,10 +33,9 @@
   别的会话切了默认值不会把已开的会话换库，裸装配才退回进程工作区 + 全局默认
 - `zk_context` 工具：同一份 payload（含 `ratio` 用量），给「宿主没有 `systemPrompt`」和「人想核对被截断了什么」用；
   另返回 `notebooks`（名字 / 路径 / 结构 / 当前），没有提示注入时模型也能发现已配置的库
-- `zk_memory_report` 工具：MEMORY 条目级 utility 报告（只报告不执行，`lib/memory-report.ts`）——
-  每条活条目的日期 / 词数 / band（热 7 天内被召回、温 30 天内、冷更久、从未 = 无记录且超 30 天）/ 来源状态，
-  加淘汰顺序预告（与 `dropCandidates` 同一套排序）与退役候选（与 `zk_dream.retireCandidates` 同一份机械规则，`lib/retire.ts`）；
-  纯本地读、0 个 zk 子进程；召回信号关闭时 band / lastRecall 整体缺失（没观测 ≠ 没人用）
+- `zk_memory_report` 工具：只读报告 MEMORY 现行条目的日期、词数、来源状态、计数与检索命中观测。
+  `never` 表示条目超过 30 天且未观测到命中；观测关闭或数据不可用时不分档。命中只表示检索结果包含来源，
+  不代表条目被使用或阅读。直接路径无需 zk，其他来源至多做一次有上限的扫描；细节见 [工具文档](zk-tools.md)。
 - 设置页「记忆」：注入预算、人格上限；「目录与 group」：归档目录。
   快照里带 `memory.words/budget/truncatedWords/retiredWords/persona` 状态行；自检多一项「角色人格」
 
@@ -179,20 +178,6 @@
 **只报告、不搬条目、不猜谁该留、不改 `formatDebt` 形状**（`additionalProperties: false` + 逐字节稳定是硬约束，
 所以新字段走独立的 `orderDebt`）。不新增工具、不跑 zk 子进程、位置债本项不动 `oldestIndex` 的淘汰行为（同日的召回信号决胜见上文）：
 按日期截断之后，位置本来就不再是截断正确性的前提，这里补的是「约定有没有被守」的可见性，不是把旧规则重新变成前提。
-
-**过期来源在每步可见（注入层子集）。** `zk_lint.memoryLinks` 与 `zk_dream.retireCandidates` 都能报 superseded，
-但那是周审节奏；注入是每 step 的 —— 每步正文里过期结论与现行结论看起来一模一样，
-「过期能被看见」在注入层是空白的。`buildMemoryPayload` 因此对每个活条目（退役条目不算，
-`splitMemoryEntries` / `isRetiredEntry` 口径）用 `sourceTargetsOf` 枚举 `[[来源]]`、经**空索引**
-`resolveWikiTarget` 纯本地核对：目标显式含归档目录，或解析后落在归档区（活路径 frontmatter `status: superseded`、
-或文件已被 supersede 搬进 archive/ 而链接还停在旧路径的漂移）→ 该条计入 `staleSources`（仅 >0 时出现在载荷上），
-并在 notice 里加一行 `MEMORY 有 N 条结论的来源已废弃（zk_dream retireCandidates 可列）`。
-**诚实缺口**：注入层只覆盖路径式目标 —— 标题式 / id 式在空索引下解析不了（建全量索引要扫库，注入层付不起），
-断链（missing）也不算，那是 lint 的活；完整核对仍归 `zk_lint` / `zk_dream` 兜底。
-notice 规则与格式债同一套：先量这行自己的词数，放不下（`finalWords + cost > budget`）整条不加，
-加上了把成本计入 `words`（与「记忆已用」同一先例）；本行加入后「接近上限回显」被自然抑制（notes 非空）——
-有意取舍：过期可见性优先于用量回显。缓存时间尺度照旧（`payloadKeyOf` 不动）：来源文件的状态变化在下一次载荷重算
-（MEMORY / AGENTS / USER / DREAMS 变化或跨天）时才可见，周审的 lint / dream 仍是权威。
 
 **三级切分。** 只按 `##` 小节切时，「`# 记忆` + 要点列表」这种最常见的形状一个小节都切不出来，
 丢弃循环一次都不进，预算于是完全不生效（真机实测 880 / 449 / 895 词，`truncatedWords` 都是 0）。

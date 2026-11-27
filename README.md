@@ -6,6 +6,12 @@
 >
 > 装好 zk 后不用先配环境：agent 第一次调用工具时就把笔记本建好；设置页里再调路径、重建索引、跑自检。
 
+## 3.18.0 更新
+
+- 新增只读 `zk_memory_report`：逐条查看 MEMORY 的来源状态和观测到的检索命中。未能核实的来源不会报成断链；淘汰预估和退役候选仍分别由 `zk_context` 和 `zk_dream` 提供。
+- `zk_recall` 新增可选的 `fit: degrade`：完整条目放不下时尝试用索引行，结果显式标记降档；默认行为不变。
+- 修复 `created-asc`，使结果按创建时间升序排列。
+
 ## 文档地图
 
 README（本文）是导览与操作手册。实现口径、输出字段、边界与「为什么这么做」在 `docs/features/`：
@@ -35,7 +41,7 @@ README（本文）是导览与操作手册。实现口径、输出字段、边�
 | `zk_rename` | 改名 / 换目录并修断链：入链（`[[…]]` 与 Markdown 链接，保留 `#锚点` 与 `\|别名`）按实际解析结果改到新路径，根目录 meta 里的 `[[来源]]` 一起改，被搬走那篇自己的相对 Markdown 链接按新位置重算；默认只预演 |
 | `zk_context` | 读知识库根目录的 `AGENTS.md` / `USER.md` / `MEMORY.md`（按注入预算截断）与角色人格 `PERSONA.md`（单独成段、不截断），并列出已配置的笔记本（名字 / 路径 / 结构 / 当前）；宿主支持注入时这些内容每轮已自动带进系统提示。改 MEMORY 前用它看余量：`headroom` / `wouldTruncate` / `dropCandidates` 说明「再加一条会丢谁」，给 `proposed_entry` 或 `extra_words` 就能预估；同日条目默认按位置决胜（`sameDateCount`），开了召回信号则按最后召回时间（与实际截断同一套），都不假装有使用频率；`orderDebt` 报「新条目没写顶部 / 最旧日期并列」的位置债（工作约定的机械核对，只报告不改条目） |
 | `zk_memory_write` | 往 `MEMORY.md` / `USER.md` 末尾追加一条结论的**第一个 meta 写工具**；默认 `dry_run: true` 只预演、不动盘，`dry_run: false` 才真写（可带 `expect_stamp` 挡并发改动）。插件只做机械门：条目须是带 `YYYY-MM-DD` 与 `[[来源]]` 的顶层列表项、`[[来源]]` 要解析到活笔记、`add` 不能让注入载荷超预算（超了返回 `over-budget` + `dropCandidates`，**不静默截断**）；`action: retire` 追加 `- [superseded …]` 标记（退役条目不进注入，不做容量门）。不改一个字、不合并 / 替换、不自动补日期 / 来源、不提议退役哪条；每次真实写入把 pre-image 摘要与一行 diff 追加到 `DREAMS.md` 供周审复核。改已有条目仍用原生 edit；`WORKFLOW.md` 里写了「改 MEMORY 先预演」 |
-| `zk_memory_report` | MEMORY 条目级 utility 报告（只读、0 个 zk 子进程）：每条活条目的日期 / 词数 / band（热 = 7 天内被召回、温 = 30 天内、冷 = 有记录但更久、从未 = 无记录且超 30 天）/ 来源落地状态（活 / 归档 / 断链），外加淘汰顺序预告（与 `zk_context` 的 `dropCandidates` 同一套排序）与退役候选（与 `zk_dream.retireCandidates` 同一份机械规则，`lib/retire.ts`）；`counts` 对全部活条目统计、不受 `limit` / `band` 过滤影响，`evictionPlan` / `retireAdvice` 单列；召回信号未开启时 band / lastRecall 整体缺失（是「没观测」，不是「没人用」）；只报告不执行 —— 淘汰由原生 edit 或 `zk_memory_write` 的 `retire` 落地 |
+| `zk_memory_report` | 只读 MEMORY 报告：现行条目的日期、词数、来源状态和 search/query/recall 的观测命中；`counts` 对全部现行条目统计，不受 `limit` / `band` 影响。`never` 表示条目超过 30 天且未观测到命中；观测关闭或数据不可用时不分组。命中只表示检索结果包含来源，不代表条目被使用或阅读。直接路径无需 zk；需要解析其他链接时最多做一次有上限的扫描，未能确认的来源标为未知。淘汰与退役仍看 `zk_context` / `zk_dream`。 |
 | `zk_lint` | 体检：解析失败 / 断链 / 孤儿 / 无标签 / 单向链接 / 陈旧 / 重名标题 / 疑似重复标题 / 记忆链接失效 · 位置债（新条目没写顶部 / 最旧日期并列，只报告不搬条目） / frontmatter 缺字段 / 标签卫生 / 正文重复标签（整段只有 `#tag`、frontmatter `tags` 已覆盖：两处真相，只报告；`zk-kit tidy --fix` 收掉） / 模板版本 / 人格（缺失·旧版·比插件新·标记与内容不符·未填占位符）/ 日记时间轴（最近 90 天的空块·倒序·格式·位置）/ 空模板小节（`Content` / `Key claims` / `Quotes` 空着、正文写在了别的 `##` 下；日记不查），每类最多 50 条（单向链接的清单上限单独可调 `one_way_max` / CLI `--max`，1–500）；单向链接分出**出处链**（concept ↔ source 的跨类型边）：默认只给 `provenance` 计数与 `byType` 分布、不逐条列（那类边按惯例有向，补成互指清单只会把复核预算税掉），`include_provenance: true` 才列；`INDEX.md` 存在时核对它的「规模：N 篇非日记 / 最后更新」是否还跟得上实时数（只报告，不生成、不改写），非日记笔记到 150 篇且没有 `INDEX.md` 时提示一句；另给 `missingId`（缺稳定 id 的非日记笔记数，只提示不回填）；只报告不改写 |
 | `zk_dream` | 晋升材料：窗口新增（机械筛掉 `informal` 与无标签，带正文摘要与入链来源）、已在 MEMORY 的、窗口外积压、daily 未完成项、被引最多（先按「被日记提到几天」排）；带 `missingId`（缺稳定 id 的非日记笔记数）；`evidence` 把每条现行 MEMORY 结论与来源笔记的出处原话 / 外部地址并排回显（两跳封顶、零 zk 进程、绝不进注入），`unverified` 数出「没有可回对原话」的结论 —— 只给材料，不判断结论对错；只报告 |
 | `zk_stats` | 笔记数 / 标签数 / 断链 / 孤立 / 归档（superseded），顶层目录与前 10 个标签的实时分布；外加 `usage`：本地聚合计数（`walk` / `recall` / `entryPoints` / `counterEntries` 各用了几次，自某天起）—— 用来看「入口 + 一跳」这条路到底有没有被用上。只存计数，不记查询词、不记路径 |
@@ -184,7 +190,7 @@ dsh plugin --profile web add "link:/path/to/dsh-zdiary-kit"
 
 | 地址 | 内容 |
 |---|---|
-| `GET /dsh-zdiary-kit/view` | 首页：最近更新、日记、已归档（superseded）、标签；`?q=` 搜索，`?p=note&path=…` 正文 + 出链 + 反链，`?p=random` 随机一篇活笔记（302 到笔记页），`?p=tags` / `?p=tag&tag=…` 标签（`type=` / `status=` 纯 GET 过滤），`?p=memory` 四份记忆文件 + 预算 |
+| `GET /dsh-zdiary-kit/view` | 首页：最近更新、日记、已归档（superseded）、标签；`?q=` 搜索，`?p=note&path=…` 正文 + 出链 + 反链，`?p=tags` / `?p=tag&tag=…` 标签（`type=` / `status=` 纯 GET 过滤），`?p=memory` 四份记忆文件 + 预算 |
 | `GET /dsh-zdiary-kit/feed.xml` | 最近 30 篇的 RSS 2.0（与首页「最近更新」同一口径，不含归档） |
 | `GET /dsh-zdiary-kit/api/notes?q=&tag=&type=&status=&limit=` | 只读列表（`limit` 1–200，默认 50；带 `type` / `status` 时与页面同口径，连归档一起查） |
 | `GET /dsh-zdiary-kit/api/note?path=…` | 单篇正文（笔记本内相对路径） |
@@ -197,7 +203,6 @@ dsh plugin --profile web add "link:/path/to/dsh-zdiary-kit"
 正文全部转义、不解析原始 HTML；markdown 只渲染标题 / 段落 / 列表 / 引用 / 代码块，链接只放行 http(s)、mailto 与站内路径。
 没初始化或 zk 跑不起来时，页面给一句提示，`feed.xml` 与 `api/*` 回 503 —— 不喂 200 的空频道，免得阅读器把「插件坏了」缓存成「没有新笔记」。
 列表与详情读出 zk 索引里的结构：每行带 `type` 小字（原始 zk 值，不翻译）与 `status` 徽标（`superseded` 一眼能认出来），标签页按 `type` / `status` 收窄（纯 GET 查询串，无 JS）。
-导航栏的「随机」（`?p=random`）直接抽一篇活笔记：一次 `zk list --sort random`、不把全库拉进插件内存，归档不参与，`302` 落到真实笔记页；没有活笔记时给提示。
 首页连归档一起扫：被 `zk_supersede` 搬进 `archive/` 的旧结论在「已归档（superseded）」一节重新可见（`zk_*` 用 `include_archived` 查得回，人看的页面不再被排除口径吞掉），
 「最近更新」「日记」与标签计数仍只算 active，归档那一节只列最近 50 篇。笔记页补上「出链」小节（反链一直有，出链原来只在 `zk_walk` 里），出链与反链都连归档一起看 ——
 指向旧结论的边正是「为什么换了结论」的线索。`feed.xml` 与「最近更新」同口径，不推归档。

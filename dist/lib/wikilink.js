@@ -5,8 +5,9 @@
  * 「这条候选是不是已经晋升进 MEMORY 了」—— 两处都要回答同一个问题（这个 `[[目标]]` 现在对应哪篇笔记），
  * 各写一份的话，解析顺序迟早分叉，于是同一份 MEMORY 在两个工具里给出不同答案。
  *
- * 顺序固定（与 lint 原来的口径一致）：原路径 → 加 `.md` → `archive/` 下同名 → 活笔记标题 / 文件名。
+ * 顺序固定：原路径 → 加 `.md` → `archive/` 下同名 → 索引中的 ID → 活笔记标题 / 文件名。
  * 归档标题**不**反查：归档默认不进检索，再造一套索引就成了第二真相。
+ * 索引没扫全时不把「没找到」当「不存在」：返回 `unknown`，由调用方决定怎么措辞。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,51 +45,62 @@ function insideNotebook(cfg, abs) {
     const p = path.resolve(abs);
     return p === root || p.startsWith(root + path.sep);
 }
-function statusOf(abs) {
+function isFile(abs) {
     try {
-        return parseFrontmatter(fs.readFileSync(abs, 'utf8')).fields.status ?? '';
+        return fs.statSync(abs, { throwIfNoEntry: false })?.isFile() === true;
     }
     catch {
-        return '';
+        return false;
+    }
+}
+function fileStatus(abs) {
+    try {
+        return parseFrontmatter(fs.readFileSync(abs, 'utf8')).fields.status === 'superseded' ? 'archived' : 'live';
+    }
+    catch {
+        return 'unknown';
     }
 }
 function relOf(cfg, abs) {
     return path.relative(cfg.notebook, abs).split(path.sep).join('/');
 }
-/** 把一个 `[[目标]]` 落到具体文件上：活笔记 / 已归档 / 不存在 */
-export function resolveWikiTarget(cfg, target, index) {
+/** 把一个 `[[目标]]` 落到具体文件上：活笔记 / 已归档（含手工 status）/ 不存在 / 未能确认 */
+export function resolveWikiTarget(cfg, target, index, completeness = 'complete') {
     const rel = String(target ?? '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
     if (!rel)
         return { status: 'missing', path: '', explicit: false };
-    // 稳定 ID 优先：`[[<id>]]` 直接落到那篇笔记的当前路径，改名之后也不断链。
-    // 老库没有 id，byId 为空，下面的路径 / 标题解析顺序逐字不变。
-    const byId = index.byId.get(rel);
-    if (byId)
-        return { status: 'live', path: byId, explicit: false };
     const candidates = /\.md$/i.test(rel) ? [rel] : [rel, `${rel}.md`];
+    const archive = cfg.archiveDir.replace(/\/+$/, '');
     for (const candidate of candidates) {
         const abs = path.resolve(cfg.notebook, candidate);
-        if (!insideNotebook(cfg, abs) || !fs.existsSync(abs) || !fs.statSync(abs).isFile())
+        if (!insideNotebook(cfg, abs) || !isFile(abs))
             continue;
         const hit = relOf(cfg, abs);
         // 显式写 archive/ 路径 = 有意引用旧结论（supersede 就是这样重写入链的），不算漂移
-        if (hit === cfg.archiveDir || hit.startsWith(`${cfg.archiveDir}/`)) {
+        if (hit === archive || hit.startsWith(`${archive}/`)) {
             return { status: 'archived', path: hit, explicit: true };
         }
-        return { status: statusOf(abs) === 'superseded' ? 'archived' : 'live', path: hit, explicit: false };
+        return { status: fileStatus(abs), path: hit, explicit: false };
     }
     // 链接还停在废弃前的路径：文件已经搬进 archive/ —— 这正是要抓的漂移
-    if (!rel.startsWith(`${cfg.archiveDir}/`)) {
+    if (!rel.startsWith(`${archive}/`)) {
         for (const candidate of candidates) {
-            const abs = path.resolve(cfg.notebook, cfg.archiveDir, candidate);
-            if (!insideNotebook(cfg, abs) || !fs.existsSync(abs) || !fs.statSync(abs).isFile())
+            const abs = path.resolve(cfg.notebook, archive, candidate);
+            if (!insideNotebook(cfg, abs) || !isFile(abs))
                 continue;
             return { status: 'archived', path: relOf(cfg, abs), explicit: false };
         }
     }
-    // 标题式链接只在活笔记里找
-    const byTitle = index.byTitle.get(normalizeTitle(rel));
-    if (byTitle)
-        return { status: 'live', path: byTitle, explicit: false };
-    return { status: 'missing', path: '', explicit: false };
+    // 稳定 ID 优先于标题；索引命中不是「活笔记」的证明，仍然核对文件状态。
+    // 这样路径 / 标题 / id 三种写法对 `status: superseded` 给同一个答案。
+    const indexed = index?.byId.get(rel) ?? index?.byTitle.get(normalizeTitle(rel));
+    if (indexed) {
+        const abs = path.resolve(cfg.notebook, indexed);
+        if (insideNotebook(cfg, abs)) {
+            const hit = relOf(cfg, abs);
+            const status = hit === archive || hit.startsWith(`${archive}/`) ? 'archived' : fileStatus(abs);
+            return { status, path: indexed, explicit: false };
+        }
+    }
+    return { status: completeness === 'complete' ? 'missing' : 'unknown', path: '', explicit: false };
 }

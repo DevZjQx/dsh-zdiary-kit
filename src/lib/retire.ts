@@ -1,9 +1,5 @@
 /**
- * MEMORY 退役候选的共享口径（唯一一份）：`zk_dream` 的 `retireCandidates` 与
- * `zk_memory_report` 的 `retireAdvice` 都从这里取。
- *
- * 为什么要单独一层：同一份 MEMORY 若在两处各写一套「该退役」的机械规则，
- * 就会给 agent 两份不一样的清单 —— 这正是项目文档反复禁止的「三处三个数」。
+ * `zk_dream` 的 MEMORY 退役候选。
  * 规则只做机械判断，不判断「这条还有没有用」（那是 agent 的语义活）：
  *   · 有日期且超过 STALE_DAYS → stale；
  *   · 条目里的 `[[来源]]` 指向归档 / 不存在 → source-superseded / source-missing；
@@ -19,6 +15,7 @@ import { daysSinceDate, entryDate, isRetiredEntry, splitMemoryEntries } from './
 import { resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.ts'
 import { lastRecallOf, RECALL_PROTECT_DAYS } from './recall-signal.ts'
 import type { RecallSignal } from './recall-signal.ts'
+import type { Completeness } from './zk.ts'
 
 /** 超过多少天没复核算「可考虑退役」（只做机械年龄判断） */
 export const STALE_DAYS = 90
@@ -64,15 +61,14 @@ export function retireEntrySummary(entry: string): string {
 
 /**
  * 退役候选：只做机械规则，不判断「这条还有没有用」。
- * `notes` 只用于建活笔记索引（title / id 式 `[[来源]]` 的解析），所以参数只要 wikiIndex 需要的三元组：
- * zk_dream 传 `scanNotes` 的 NoteRecord[]、zk_memory_report 传本地遍历的三元组都行，
- * 但两边必须对同一批活笔记达成一致，清单才会是同一份。
+ * 扫描不完整时只根据已核实的来源或条目年龄给出候选：未解析的目标不是「来源断了」。
  */
 export function retireCandidatesOf(
   cfg: Config,
   notes: Array<{ title: string; path: string; id?: string }>,
   now: Date,
   signal: RecallSignal,
+  completeness: Completeness = 'complete',
 ): DreamRetireCandidate[] {
   let body = ''
   try { body = fs.readFileSync(path.join(cfg.notebook, 'MEMORY.md'), 'utf8') } catch { return [] }
@@ -90,9 +86,10 @@ export function retireCandidatesOf(
 
     let reason: DreamRetireCandidate['reason'] | null = null
     for (const target of sourceTargetsOf(entry)) {
-      const hit = resolveWikiTarget(cfg, target, index)
-      // 显式写 archive/ 的链接是有意引用（supersede 就是这样重写入链的）：与 lint 一个口径，不算来源断了
-      if (hit.status === 'live' || hit.explicit) continue
+      const hit = resolveWikiTarget(cfg, target, index, completeness)
+      // 显式写 archive/ 的链接是有意引用（supersede 就是这样重写入链的）：与 lint 一个口径，不算来源断了；
+      // 索引没扫全时 unknown 也不能当「断了」—— 否则会给出误导性的退役候选
+      if (hit.status === 'live' || hit.status === 'unknown' || hit.explicit) continue
       reason = hit.status === 'archived' ? 'source-superseded' : 'source-missing'
       break
     }

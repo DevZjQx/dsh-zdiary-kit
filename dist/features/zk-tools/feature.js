@@ -1,5 +1,6 @@
 /**
- * zk 工具（feature 的公共入口）：17 个内置工具 + `[alias]` 别名工具，全部经 lib/zk.ts（zk_memory_report 例外：纯本地读，不调 zk）。
+ * zk 工具（feature 的公共入口）：17 个内置工具 + `[alias]` 别名工具，经 lib/zk.ts。
+ * zk_memory_report 只在需要解析非路径来源时才做一次有上限的扫描；直接路径 0 个子进程。
  *
  * 设计要点：
  *   · 除 zk_context（只读 meta 文件，不依赖 zk）外，每个工具进来先 ensureNotebook —— 第一次调用就自动建好笔记本，用户不用先点设置页；
@@ -30,8 +31,8 @@ import { formatLintExtras, formatMemoryLinks, formatOneWay, lintNotebook } from 
 import { dreamNotebook, STALE_DAYS } from '../../lib/dream.js';
 import { memoryReport } from '../../lib/memory-report.js';
 const text = (value) => [{ type: 'text', text: value }];
-/** zk_memory_report 的 band 中文标签：render 与测试共用一份，不在这里再造第三个词表 */
-const BAND_LABEL = { hot: '热', warm: '温', cold: '冷', never: '从未' };
+/** zk_memory_report 的 band 标签：never 只表示「没观测到命中」，不是「从未读过」 */
+const BAND_LABEL = { hot: '热', warm: '温', cold: '冷', never: '未观测到命中' };
 /** render 的 args 是 unknown：只取 query 判断要不要给中文 0 命中提示（R7） */
 const queryOf = (args) => {
     if (!args || typeof args !== 'object')
@@ -71,9 +72,9 @@ const COUNTER_ENTRY = objSchema({
 /** zk_memory_report：一条 MEMORY 条目里单个 `[[来源]]` 的落地状态 */
 const MEMORY_REPORT_SOURCE = objSchema({
     target: { type: 'string' },
-    status: { type: 'string', enum: ['live', 'archived', 'missing'] },
+    status: { type: 'string', enum: ['live', 'archived', 'missing', 'unknown'] },
 }, ['target', 'status']);
-/** zk_memory_report 的单条条目：lastRecall / recallDays / recallKinds / band 仅在信号开启且有记录时出现（不进 required） */
+/** zk_memory_report 的单条条目：band / lastRecall 等只在观测开启且有记录时出现（不进 required） */
 const MEMORY_REPORT_ENTRY = objSchema({
     entry: { type: 'string' },
     date: { type: 'string' },
@@ -85,13 +86,6 @@ const MEMORY_REPORT_ENTRY = objSchema({
     sources: { type: 'array', items: MEMORY_REPORT_SOURCE },
     band: { type: 'string', enum: ['hot', 'warm', 'cold', 'never'] },
 }, ['entry', 'date', 'ageDays', 'words', 'sources']);
-/** zk_memory_report 的退役候选：与 zk_dream.retireCandidates 同一份实现（lib/retire.ts），形状同源 */
-const MEMORY_RETIRE = objSchema({
-    entry: { type: 'string' },
-    date: { type: 'string' },
-    age: { type: 'number' },
-    reason: { type: 'string', enum: ['stale', 'source-missing', 'source-superseded'] },
-}, ['entry', 'date', 'age', 'reason']);
 const LINT_BUCKET = objSchema({ total: { type: 'number' }, items: { type: 'array', items: LINT_ENTRY } }, ['total', 'items']);
 const LINT_ONE_WAY_ITEM = objSchema({
     title: { type: 'string' },
@@ -1678,25 +1672,26 @@ export function buildTools(workspaceOf = () => processWorkspace()) {
         }),
         t({
             name: 'zk_memory_report',
-            description: 'MEMORY 条目级 utility 报告：每条活条目的日期 / 词数 / band（热 = 7 天内被召回，温 = 30 天内，冷 = 有记录但更久，' +
-                '从未 = 无记录且超过 30 天）/ 来源状态，外加淘汰顺序预告与退役候选。' +
-                '纯本地读，0 个 zk 子进程；只报告不执行 —— 淘汰由你用原生 edit 或 zk_memory_write 的 retire 落地。' +
-                '召回信号未开启时 band / lastRecall 缺失（是没观测，不是没人用）。',
+            description: '只读 MEMORY 报告：列出现行条目的日期 / 词数 / 来源状态，以及 search/query/recall 的观测命中。' +
+                '热 = 7 天内命中，温 = 30 天内，冷 = 更早命中；never = 条目超过 30 天且未观测到命中。' +
+                '观测关闭或数据不可用时不分档、不报最后命中日期。' +
+                '命中只表示检索结果包含来源，不代表条目被使用或阅读；淘汰与退役仍看 zk_context / zk_dream。' +
+                '直接路径不调用 zk；需要解析其他链接时最多一次有上限的扫描，无法确认的来源标为未知。',
             parameters: {
                 type: 'object',
                 properties: {
-                    limit: S.num('最多列几条（1-200，默认 50）；counts / evictionPlan / retireAdvice 不受影响'),
-                    band: S.enum('只看哪个 band：all 全部（默认）；年轻无召回（≤30 天）的条目不归任何 band，band=all 也看不到它们的 band 键', ['all', 'hot', 'warm', 'cold', 'never']),
+                    limit: S.num('最多列几条（1-200，默认 50）；不影响 counts'),
+                    band: S.enum('只看哪个命中档位（默认 all）；never 表示未观测到命中且条目超过 30 天；观测关闭或不可用时忽略此筛选', ['all', 'hot', 'warm', 'cold', 'never']),
                 },
                 additionalProperties: false,
             },
             output: {
                 schema: objSchema({
                     notebook: { type: 'string' },
-                    /** false = 召回信号未开启：band / lastRecall 整体缺失（是「没观测」，不是「没人用」） */
+                    /** false = 命中观测关闭或数据不可用；此时不返回 band / lastRecall */
                     signalActive: { type: 'boolean' },
                     entries: { type: 'array', items: MEMORY_REPORT_ENTRY },
-                    /** 对全部活条目统计，不受 limit / band 过滤影响；信号关闭时四个 band 计数都是 0 */
+                    /** 对全部现行条目统计，不受 limit / band 过滤影响；观测关闭时四个 band 计数都是 0 */
                     counts: objSchema({
                         total: { type: 'number' },
                         hot: { type: 'number' },
@@ -1704,24 +1699,17 @@ export function buildTools(workspaceOf = () => processWorkspace()) {
                         cold: { type: 'number' },
                         never: { type: 'number' },
                     }, ['total', 'hot', 'warm', 'cold', 'never']),
-                    evictionPlan: objSchema({
-                        /** order 内条目词数合计（全丢弃能释放多少） */
-                        wouldFreeWords: { type: 'number' },
-                        /** 与 zk_context.dropCandidates 同一套排序的条目摘要（首行、≤40 字） */
-                        order: { type: 'array', items: { type: 'string' } },
-                    }, ['wouldFreeWords', 'order']),
-                    retireAdvice: { type: 'array', items: MEMORY_RETIRE },
-                }, ['notebook', 'signalActive', 'entries', 'counts', 'evictionPlan', 'retireAdvice']),
+                }, ['notebook', 'signalActive', 'entries', 'counts']),
             },
             async run(args, env) {
                 const cfg = configFor(env.workspace, env.sessionId);
                 await ensureNotebook(cfg, env.signal);
                 return {
                     notebook: cfg.notebook,
-                    ...memoryReport(cfg, {
+                    ...await memoryReport(cfg, {
                         limit: args.limit === undefined ? undefined : Number(args.limit),
                         band: args.band === undefined ? undefined : String(args.band),
-                    }),
+                    }, env.signal),
                 };
             },
             render(_args, value) {
@@ -1729,44 +1717,30 @@ export function buildTools(workspaceOf = () => processWorkspace()) {
                 const lines = [];
                 const banded = v.counts.hot + v.counts.warm + v.counts.cold + v.counts.never;
                 const bandLine = v.signalActive
-                    ? `band：热 ${v.counts.hot} · 温 ${v.counts.warm} · 冷 ${v.counts.cold} · 从未 ${v.counts.never}` +
-                        (banded < v.counts.total ? `（其余 ${v.counts.total - banded} 条太新 / 无记录，不归任何 band）` : '')
-                    : '召回信号未开启：band / lastRecall 缺失 —— 是「没观测」，不是「没人用」';
+                    ? `检索命中：热 ${v.counts.hot} · 温 ${v.counts.warm} · 冷 ${v.counts.cold} · 未观测到命中（条目超过 30 天）${v.counts.never}` +
+                        (banded < v.counts.total ? `（其余 ${v.counts.total - banded} 条无命中记录且不足以分档）` : '')
+                    : '命中观测已关闭或数据不可用：不分档，也不报告最后命中日期';
                 lines.push(`MEMORY 条目：共 ${v.counts.total} 条（笔记本 ${v.notebook}）· ${bandLine}`);
                 if (!v.entries.length) {
-                    lines.push('没有活条目可报告（MEMORY.md 缺失、为空或全是退役行）。');
+                    lines.push(v.counts.total ? '没有符合筛选条件的条目。' : '没有活条目可报告（MEMORY.md 缺失、为空或全是退役行）。');
                 }
                 for (const e of v.entries) {
                     const bits = [];
                     bits.push(e.date ? `${e.date}（${e.ageDays} 天）` : '无日期');
                     bits.push(`${e.words} 词`);
                     if (e.lastRecall)
-                        bits.push(`最后召回 ${e.lastRecall}（${e.recallDays} 天 / ${e.recallKinds} 类检索）`);
+                        bits.push(`最后命中 ${e.lastRecall}（${e.recallDays} 天 / ${e.recallKinds} 类检索）`);
                     if (e.sources.length) {
-                        const live = e.sources.filter((s) => s.status === 'live').length;
-                        const archived = e.sources.filter((s) => s.status === 'archived').length;
-                        bits.push(`来源 ${e.sources.length} 条：活 ${live} / 归档 ${archived} / 断链 ${e.sources.length - live - archived}`);
+                        const count = (status) => e.sources.filter((s) => s.status === status).length;
+                        const live = count('live');
+                        const archived = count('archived');
+                        const missing = count('missing');
+                        const unknown = count('unknown');
+                        bits.push(`来源 ${e.sources.length} 条：活 ${live} / 归档或已废弃 ${archived} / 断链 ${missing} / 未知 ${unknown}`);
                     }
                     lines.push(`· ${e.band ? `[${BAND_LABEL[e.band]}] ` : ''}${e.entry} — ${bits.join(' · ')}`);
                 }
-                if (v.evictionPlan.order.length) {
-                    lines.push(`淘汰顺序（预告，磁盘不动；与 zk_context 的 dropCandidates 同一套排序，全丢可释放 ${v.evictionPlan.wouldFreeWords} 词）：`);
-                    for (const [i, title] of v.evictionPlan.order.slice(0, 10).entries())
-                        lines.push(`  ${i + 1}. ${title}`);
-                    if (v.evictionPlan.order.length > 10)
-                        lines.push(`  …还有 ${v.evictionPlan.order.length - 10} 条`);
-                }
-                if (v.retireAdvice.length) {
-                    lines.push('可考虑退役（与 zk_dream.retireCandidates 同一份机械规则）：');
-                    for (const c of v.retireAdvice.slice(0, 10)) {
-                        const when = c.date ? `${c.date}（${c.age} 天）` : '无日期';
-                        const why = c.reason === 'stale'
-                            ? `超过 ${STALE_DAYS} 天未复核`
-                            : c.reason === 'source-superseded' ? '来源已归档' : '来源不存在';
-                        lines.push(`  · ${c.entry} — ${when} · ${why}`);
-                    }
-                }
-                lines.push('（只报告，不执行：淘汰由你用原生 edit 或 zk_memory_write 的 retire 落地）');
+                lines.push('（只读报告：命中只表示检索结果包含来源，不代表条目被使用或阅读。）');
                 return text(lines.join('\n'));
             },
         }),

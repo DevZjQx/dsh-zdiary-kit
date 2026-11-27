@@ -25,8 +25,7 @@ import { isMetaPath } from './meta.js';
 import { MAX_EVIDENCE_ENTRIES, MAX_EVIDENCE_SOURCES, MAX_EVIDENCE_TARGETS, noteEvidenceOf, } from './evidence.js';
 import { normalizeTitle, noteKey, resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.js';
 import { AUDIT_RATE, hasRecallSignal, readRecallSignal } from './recall-signal.js';
-// 退役候选的机械规则抽到共享模块：zk_memory_report 的 retireAdvice 必须与这里同一份口径，
-// 否则同一份 MEMORY 会在两处给出两个「该退役」清单。常量与类型在这里 re-export，导出面不变。
+// 退役候选的机械规则在 lib/retire.ts（与 lint 共用解析口径）。
 import { retireCandidatesOf, retireEntrySummary, sourceTargetsOf } from './retire.js';
 export { MAX_RETIRE, STALE_DAYS } from './retire.js';
 /** 每栏最多回多少条 */
@@ -274,7 +273,7 @@ function evidenceOfMemory(cfg, notes) {
                 if (sources.length >= cap)
                     break;
                 const hit = resolveWikiTarget(cfg, target, index);
-                if (hit.status === 'missing' || !hit.path || isMetaPath(hit.path) || seen.has(hit.path))
+                if (hit.status === 'missing' || hit.status === 'unknown' || !hit.path || isMetaPath(hit.path) || seen.has(hit.path))
                     continue;
                 seen.add(hit.path);
                 let content = '';
@@ -490,7 +489,7 @@ export async function dreamNotebook(cfg, opts = {}, signal) {
         topCited,
         dailyLooseEnds,
         memory: memoryUsage(cfg),
-        retireCandidates: retireCandidatesOf(cfg, notes, now, recallSignal),
+        retireCandidates: retireCandidatesOf(cfg, notes, now, recallSignal, scan.completeness),
         // 依据回对：条件出现（没有活 MEMORY 条目时整键不出现），只给材料，绝不进注入载荷
         ...(evidence ? { evidence } : {}),
         ...(signalActive ? { auditSamples } : {}),

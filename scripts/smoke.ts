@@ -149,9 +149,10 @@ const stats = await call('zk_stats', {})
 const usage = stats.usage as Record<string, number>
 if (!(usage.walk >= 1)) throw new Error('zk_stats 没记到 zk_walk 的计数')
 await call('zk_context', {})
-// 纯本地读的 MEMORY 条目级 utility 报告：只报告不执行，0 个 zk 子进程
+// MEMORY 条目级报告：检查实际工具输出，不包含处置建议。
 const reported = await call('zk_memory_report', {}) as Record<string, unknown>
-if (!Array.isArray(reported.entries) || !reported.counts || !reported.evictionPlan) {
+if (!Array.isArray(reported.entries) || !reported.counts || typeof reported.signalActive !== 'boolean' ||
+  'evictionPlan' in reported || 'retireAdvice' in reported) {
   throw new Error('zk_memory_report 输出不对')
 }
 await call('zk_use', {})

@@ -81,7 +81,6 @@ export function layout({ title, notebook, body, note }) {
         `<a href="${BASE}/view">首页</a>`,
         `<a href="${BASE}/view?p=memory">记忆</a>`,
         `<a href="${BASE}/view?p=tags">标签</a>`,
-        `<a href="${BASE}/view?p=random">随机</a>`,
         `<a href="${BASE}/feed.xml">RSS</a>`,
         '</nav>',
         '<hr>',

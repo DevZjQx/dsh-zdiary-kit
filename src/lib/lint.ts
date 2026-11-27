@@ -631,6 +631,8 @@ export interface MemoryIssueOptions {
   staleDays?: number
   /** 测试用；默认 now */
   now?: Date
+  /** 笔记扫描的完整度：不完整时未解析的目标不报「断链」 */
+  completeness?: Completeness
 }
 
 /**
@@ -680,9 +682,10 @@ export function memoryLinkIssues(cfg: Config, notes: NoteRecord[], opts: MemoryI
         const target = String(match[1] ?? '').trim()
         // `[[   ]]` 这种空目标不是链接，也不该算「失效」：解析器对它返回 missing
         if (!target) continue
-        const resolved = resolveWikiTarget(cfg, target, index)
-        // 显式写 archive/ 路径的链接是有意引用旧结论（supersede 重写入链就是这个形状），不算漂移
-        if (resolved.status === 'live' || resolved.explicit) continue
+        const resolved = resolveWikiTarget(cfg, target, index, opts.completeness)
+        // 显式写 archive/ 路径的链接是有意引用旧结论（supersede 重写入链就是这个形状），不算漂移；
+        // 扫描不完整时 unknown 也不是「断链」—— 不能拿没扫全的索引报失效
+        if (resolved.status === 'live' || resolved.status === 'unknown' || resolved.explicit) continue
         const issue = { reason: resolved.status === 'archived' ? 'superseded' : 'missing', path: resolved.path } as const
         const key = `${name}\u0000${target}`
         if (seen.has(key)) continue
@@ -710,8 +713,8 @@ export function memoryLinkIssues(cfg: Config, notes: NoteRecord[], opts: MemoryI
         if (isRetiredEntry(entry)) {
           retired += 1
           const next = /→\s*\[\[([^\]|#]+)/.exec(entry)
-          const resolved = next ? resolveWikiTarget(cfg, String(next[1] ?? '').trim(), index) : null
-          if (!resolved || resolved.status !== 'live') retiredBroken += 1
+          const resolved = next ? resolveWikiTarget(cfg, String(next[1] ?? '').trim(), index, opts.completeness) : null
+          if (!resolved || resolved.status === 'missing' || resolved.status === 'archived') retiredBroken += 1
           continue
         }
         // 日期要真校验：`2026-99-99` 既不算「有日期」，也不该在陈旧里报一次
@@ -1734,7 +1737,7 @@ export async function lintNotebook(
     duplicateTitles: duplicateTitles(notes),
     // 日记按天写，标题就是日期：同类比较只会产出一堆误报（见 similarTitles 的注释）
     similarTitles: similarTitles(nonDaily, scanTruncated),
-    memoryLinks: memoryLinkIssues(cfg, notes, { staleDays, now }),
+    memoryLinks: memoryLinkIssues(cfg, notes, { staleDays, now, completeness: scan.completeness }),
     incomplete: cfg.structure === 'layered'
       ? incompleteFrontmatter(cfg, notes, (rel) => isDaily(path.resolve(cfg.notebook, rel)), scanTruncated)
       : { total: 0, truncated: false, byField: { type: 0, status: 0, authority: 0 }, items: [] },

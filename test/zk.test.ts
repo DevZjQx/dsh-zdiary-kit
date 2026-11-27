@@ -1295,89 +1295,23 @@ describe('记忆生命周期', () => {
   })
 })
 
-describe('注入层过期可见性（stale 来源提示）', () => {
-  // 建一个带 notes/ 与 archive/ 的临时库：MEMORY 条目的来源落在真文件上，空索引解析才有得解析。
-  // memoryBody 传 null = 不写 MEMORY.md（「无 MEMORY.md 的空库」也要逐字节一致）。
-  const build = (memoryBody: string | null, files: Record<string, string> = {}, budget = 300) => {
+describe('注入载荷不再携带过期来源计数（0650cee 回退）', () => {
+  test('来源已废弃的活条目只留在 lint / dream，注入文本无 staleSources、无过期 notice', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zdiary-stale-'))
-    for (const [rel, body] of Object.entries(files)) {
-      fs.mkdirSync(path.join(dir, path.dirname(rel)), { recursive: true })
-      fs.writeFileSync(path.join(dir, rel), body)
-    }
-    if (memoryBody !== null) fs.writeFileSync(path.join(dir, 'MEMORY.md'), memoryBody)
+    fs.mkdirSync(path.join(dir, 'notes'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'notes', 'former.md'), '---\ntitle: 旧来源\nstatus: superseded\n---\n\n旧正文\n')
+    const body = '# 记忆\n\n- 2026-01-01 结论甲 [[notes/former]]\n'
+    fs.writeFileSync(path.join(dir, 'MEMORY.md'), body)
     try {
-      return memory.buildMemoryPayload(store.normalizeConfig({ notebook: dir, memoryBudgetWords: budget }))
+      const p = memory.buildMemoryPayload(store.normalizeConfig({ notebook: dir }))
+      expect(p.text).toBe(
+        '<system-reminder>\n以下内容由 zdiary 从知识库根目录读出，是长期约定与记忆；工作约定放在 AGENTS.md，不要写进 MEMORY.md。\n\n## MEMORY.md\n\n# 记忆\n\n- 2026-01-01 结论甲 [[notes/former]]\n</system-reminder>',
+      )
+      expect(p.text).not.toContain('来源已废弃')
+      expect('staleSources' in p).toBe(false)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
-  }
-  const supersededNote = (title: string): string => `---\ntitle: ${title}\nstatus: superseded\n---\n\n旧正文\n`
-
-  test('四种过期形态数出 staleSources=4；标题式与退役条目不算（诚实缺口）', () => {
-    const body = [
-      '# 记忆',
-      '- 2026-01-01 结论甲 [[notes/superseded-live]]',
-      '- 2026-01-02 结论乙 [[archive/旧结论.md]]',
-      '- 2026-01-03 结论丙 [[notes/healthy]]',
-      '- 2026-01-04 结论丁 [[notes/drifted]]',
-      '- 2026-01-05 结论戊 [[标题式结论]]',
-      '- 2026-01-06 结论己 [[notes/别名来源|别名]]',
-      '- [superseded 2025-12-01] 旧结论 → [[notes/superseded-live]]',
-      '',
-    ].join('\n')
-    const p = build(body, {
-      // 甲：文件还在活路径，frontmatter 已标 superseded；乙：显式写 archive/（有意引用旧结论）；
-      // 丁：文件已搬进 archive/ 而链接还停在旧路径（漂移）；己：别名式的 superseded 来源；
-      // 戊：指向 superseded 笔记的标题式链接 —— 文件真实存在且已过期，但空索引解析不了（不算）；
-      // 退役行：来源本身就是过期笔记，退役条目不算。
-      'notes/superseded-live.md': supersededNote('结论甲的来源'),
-      'notes/healthy.md': '# 健康来源\n\n正文\n',
-      'notes/别名来源.md': supersededNote('别名来源'),
-      'notes/标题式结论.md': supersededNote('标题式结论'),
-      'archive/notes/drifted.md': supersededNote('漂移来源'),
-      'archive/旧结论.md': supersededNote('旧结论'),
-    })
-    expect(p.staleSources).toBe(4)
-    expect(p.text).toContain('MEMORY 有 4 条结论的来源已废弃（zk_dream retireCandidates 可列）')
-    // 退役省略照旧：过期提示不改变任何既有 notice 行为
-    expect(p.text).toContain('已省略 1 条退役条目')
-  })
-
-  test('无过期来源的库（含无 MEMORY.md 的空库）payload 与旧版逐字节一致，staleSources 键不出现', () => {
-    const p = build('# 记忆\n\n- 2026-01-01 健康结论 [[notes/healthy]]\n', {
-      'notes/healthy.md': '# 健康来源\n\n正文\n',
-    })
-    expect(p.text).toBe(
-      '<system-reminder>\n以下内容由 zdiary 从知识库根目录读出，是长期约定与记忆；工作约定放在 AGENTS.md，不要写进 MEMORY.md。\n\n## MEMORY.md\n\n# 记忆\n\n- 2026-01-01 健康结论 [[notes/healthy]]\n</system-reminder>',
-    )
-    expect('staleSources' in p).toBe(false)
-
-    const empty = build(null)
-    expect(empty.text).toBe('')
-    expect('staleSources' in empty).toBe(false)
-  })
-
-  test('预算放不下提示行时整条不加，words 不超预算', () => {
-    const body = '# 记忆\n\n- 2026-01-01 过期结论：' + '内容'.repeat(40) + ' [[notes/superseded-live]]\n'
-    // 预算压到提示行放不下：memoryBudgetWords 夹紧下限是 50 ——
-    // 提示行自身词数与「记忆已用」回显都放不下，notice 整个不出现
-    expect(
-      memory.countWords(body.trim()) +
-        memory.countWords('MEMORY 有 1 条结论的来源已废弃（zk_dream retireCandidates 可列）'),
-    ).toBeGreaterThan(50)
-    const p = build(body, { 'notes/superseded-live.md': supersededNote('来源') }, 50)
-    expect(p.staleSources).toBe(1)
-    expect(p.text).not.toContain('来源已废弃')
-    expect(p.text).not.toContain('注入预算')
-    expect(p.words).toBeLessThanOrEqual(50)
-  })
-
-  test('0 子进程：空索引解析是纯 fs 读，execStats.calls 前后不变', () => {
-    const before = execLib.execStats.calls
-    build('# 记忆\n\n- 2026-01-01 结论 [[notes/superseded-live]]\n', {
-      'notes/superseded-live.md': supersededNote('来源'),
-    })
-    expect(execLib.execStats.calls).toBe(before)
   })
 })
 
@@ -3681,58 +3615,6 @@ describe('只读视图', () => {
       fs.writeFileSync(paths.CFG_FILE, before)
       fs.rmSync(nb, { recursive: true, force: true })
       fs.rmSync(path.join(home, 'readonly-empty'), { recursive: true, force: true })
-    }
-  })
-
-  test('随机：302 到一篇活笔记、归档不参与、空库给提示', async () => {
-    const paths = await import('../src/config/paths.ts')
-    const before = fs.readFileSync(paths.CFG_FILE, 'utf8')
-    const nb = path.join(home, 'readonly-random')
-    const routes = new Map<string, (req: never, res: never) => unknown>()
-    readonlyFeature.registerReadOnly({ route: (p, h) => routes.set(p, h) })
-    const call = async (pathname: string, req: Record<string, unknown>): Promise<FakeRes> => {
-      const handler = routes.get(pathname)
-      expect(handler).toBeTruthy()
-      const res = makeRes()
-      await handler!(req as never, res as never)
-      return res
-    }
-    const random = (): Promise<FakeRes> => call('/dsh-zdiary-kit/view', makeReq('/dsh-zdiary-kit/view?p=random'))
-
-    try {
-      store.writeConfig({ notebooks: { default: { path: nb, structure: 'flat' } }, zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal', defaultTags: [] })
-      const cfg = store.config()
-      await notebookLib.ensureNotebook(cfg)
-
-      // 导航栏入口：随机是页面级功能，不能只有知道查询串的人能用
-      const home = await call('/dsh-zdiary-kit/view', makeReq('/dsh-zdiary-kit/view'))
-      expect(home.body).toContain('?p=random')
-
-      // 空库：给提示、不 302 到不存在的路径
-      const empty = await random()
-      expect(empty.statusCode).toBe(200)
-      expect(empty.body).toContain('没有可随机的活笔记')
-      expect(empty.headers['location']).toBeUndefined()
-
-      const alive = await zk.createNote(cfg, { title: '随机活笔记', content: '活着' })
-      const dead = await zk.createNote(cfg, { title: '随机旧结论', content: '旧的' })
-      await zk.supersedeNote(cfg, { path: dead.path, dryRun: false })
-
-      // 归档默认被 scanNotes 的 -x 排除：抽多次只会落到唯一那篇活笔记上
-      // （抽 16 次：如果归档也参与，全落活笔记的概率是 2^-16，不会偶发才绿）
-      for (let i = 0; i < 16; i++) {
-        const picked = await random()
-        expect(picked.statusCode).toBe(302)
-        const target = new URL(String(picked.headers['location']), 'http://127.0.0.1')
-        expect(target.pathname).toBe('/dsh-zdiary-kit/view')
-        expect(target.searchParams.get('p')).toBe('note')
-        expect(target.searchParams.get('path')).toBe(alive.path)
-        // 安全头跟其它只读响应同一套（guard 统一上）
-        expect(String(picked.headers['cache-control'])).toBe('no-store')
-      }
-    } finally {
-      fs.writeFileSync(paths.CFG_FILE, before)
-      fs.rmSync(nb, { recursive: true, force: true })
     }
   })
 
@@ -8029,7 +7911,7 @@ describe('正文重复标签：lint 看得见，zk-kit tidy 收得掉', () => {
   })
 })
 
-describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
+describe('zk_memory_report：MEMORY 条目与检索命中观测', () => {
   const originalConfig = {
     notebooks: { default: { path: notebook, structure: 'flat' as const } },
     active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal',
@@ -8071,9 +7953,9 @@ describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
 
   /**
    * 夹具：五条活条目 + 一条退役行。
-   *   · 热点（今天被召回，路径式来源）→ hot；
-   *   · 温（15 天前被召回，标题式来源）→ warm；
-   *   · 冷（60 天前被召回，标题式来源）→ cold；
+   *   · 热点（今天被命中，路径式来源）→ hot；
+   *   · 温（15 天前被命中，标题式来源）→ warm；
+   *   · 冷（60 天前被命中，标题式来源）→ cold；
    *   · 从未（2020 年、无召回记录、标题式来源）→ never；
    *   · 年轻（5 天前、无召回记录）→ 不归任何 band（太新，不能说「从未被用」）。
    */
@@ -8113,7 +7995,7 @@ describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
         'notes/warm.md': { count: 1, last: day(15), days: [day(15)], queryKinds: ['search'], title: '乙' },
         'notes/cold.md': { count: 1, last: day(60), days: [day(60)], queryKinds: ['query'], title: '丙' },
       })
-      const report = memoryReportLib.memoryReport(c)
+      const report = await memoryReportLib.memoryReport(c)
       expect(report.signalActive).toBe(true)
       const byEntry = (needle: string) => report.entries.find((e) => e.entry.includes(needle))!
       const hot = byEntry('热点结论')
@@ -8127,7 +8009,7 @@ describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
       const warm = byEntry('温结论')
       expect(warm.band).toBe('warm')
       expect(warm.lastRecall).toBe(day(15))
-      // 标题式来源靠懒构建的本地索引解析（空索引解析不了才建）
+      // 标题式来源需要一次有上限的 zk 扫描。
       expect(warm.sources).toEqual([{ target: '乙', status: 'live' }])
       const cold = byEntry('冷结论')
       expect(cold.band).toBe('cold')
@@ -8143,11 +8025,11 @@ describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
       expect(young.ageDays).toBe(5)
       // 退役行不算活条目：total 只数 5 条
       expect(report.counts).toEqual({ total: 5, hot: 1, warm: 1, cold: 1, never: 1 })
-      // 淘汰顺序覆盖全部活条目，wouldFreeWords = order 内条目词数合计
-      expect(report.evictionPlan.order.length).toBe(5)
-      expect(report.evictionPlan.wouldFreeWords).toBe(
-        report.entries.reduce((sum, e) => sum + e.words, 0),
-      )
+      // render 用「未观测到命中」而不是「从未被用」；也不再把命中说成使用 / 阅读
+      const rendered = tool(dir, 'zk_memory_report').output.render({}, { notebook: c.notebook, ...report })
+      expect(rendered[0]!.text).toContain('[未观测到命中]')
+      expect(rendered[0]!.text).toContain('最后命中')
+      expect(rendered[0]!.text).toContain('不代表条目被使用或阅读')
       // 只报告不执行：磁盘上的 MEMORY.md 一个字没变
       expect(fs.readFileSync(path.join(c.notebook, 'MEMORY.md'), 'utf8')).toContain('热点结论')
     } finally { restore() }
@@ -8159,17 +8041,16 @@ describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
       writeSignal(c, {
         'notes/hot.md': { count: 1, last: day(0), days: [day(0)], queryKinds: ['search'], title: '甲' },
       })
-      const clamped = memoryReportLib.memoryReport(c, { limit: 0 })
+      const clamped = await memoryReportLib.memoryReport(c, { limit: 0 })
       expect(clamped.entries.length).toBe(1)
       expect(clamped.counts.total).toBe(5)
-      const wide = memoryReportLib.memoryReport(c, { limit: 500 })
+      const wide = await memoryReportLib.memoryReport(c, { limit: 500 })
       expect(wide.entries.length).toBe(5)
-      const hotOnly = memoryReportLib.memoryReport(c, { band: 'hot' })
+      const hotOnly = await memoryReportLib.memoryReport(c, { band: 'hot' })
       expect(hotOnly.entries.length).toBe(1)
       expect(hotOnly.entries[0]!.band).toBe('hot')
       expect(hotOnly.counts.total).toBe(5)
-      // limit / band 都不碰 counts 与 retireAdvice
-      expect(hotOnly.retireAdvice.length).toBe(memoryReportLib.memoryReport(c).retireAdvice.length)
+      expect(hotOnly.counts).toEqual(wide.counts)
     } finally { restore() }
   })
 
@@ -8189,56 +8070,100 @@ describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
         active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal',
         defaultTags: [], aliasTools: false, recallSignal: true,
       })
-      const emptySignal = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
+      const emptySignal = await tool(dir, 'zk_memory_report').execute({ band: 'never' }, env()) as Record<string, unknown>
       expect(emptySignal.signalActive).toBe(false)
       expect(JSON.stringify(emptySignal)).toBe(JSON.stringify(off))
     } finally { restore() }
   })
 
-  it('c. retireAdvice 与 zk_dream.retireCandidates 同一集合（先保证 zk 索引新鲜）', async () => {
-    const { c, dir } = await buildFixture('nb-report-c', true)
+  it('c. 路径、标题、ID 同样识别 superseded；dream 保留显式归档引用的语义', async () => {
+    const { c, dir } = await setup('nb-report-c')
     try {
-      writeSignal(c, {
-        'notes/hot.md': { count: 1, last: day(0), days: [day(0)], queryKinds: ['search'], title: '甲' },
-        'notes/warm.md': { count: 1, last: day(15), days: [day(15)], queryKinds: ['search'], title: '乙' },
-        'notes/cold.md': { count: 1, last: day(60), days: [day(60)], queryKinds: ['query'], title: '丙' },
-      })
+      const title = 'Former source title'
+      const id = 'stable-former-id'
+      const former = 'notes/former.md'
+      const explicit = `${c.archiveDir}/history.md`
+      const targets = [former, title, id, explicit]
+      write(c, 'former.md', note(title, day(0)).replace('status: active', `status: superseded\nid: ${id}`))
+      fs.mkdirSync(path.join(dir, c.archiveDir), { recursive: true })
+      fs.writeFileSync(path.join(dir, explicit), '# History\n')
+      const memoryFile = path.join(dir, 'MEMORY.md')
+      const body = targets.map((target) => `- ${day(0)} [[${target}]]\n`).join('')
+      fs.writeFileSync(memoryFile, body)
       await zk.indexNotebook(c)
-      const dreamed = await tool(dir, 'zk_dream').execute({ days: 7 }, env()) as Record<string, unknown>
-      const reported = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
-      expect(JSON.stringify(reported.retireAdvice)).toBe(JSON.stringify(dreamed.retireCandidates))
-      // 热点 / 温受 30 天召回保护；冷（60 天）无理由不候选；只有「从未」因 stale 进清单
-      const advice = reported.retireAdvice as Array<{ entry: string }>
-      expect(advice.length).toBe(1)
-      expect(advice[0]!.entry).toContain('从未结论')
-      expect(advice[0]!.reason).toBe('stale')
+
+      const reported = await tool(dir, 'zk_memory_report').execute({}, env()) as { entries: Array<{ sources: unknown[] }> }
+      expect(reported.entries.flatMap((entry) => entry.sources)).toEqual(
+        targets.map((target) => ({ target, status: 'archived' })),
+      )
+      expect(fs.readFileSync(memoryFile, 'utf8')).toBe(body)
+
+      const dreamed = await dreamLib.dreamNotebook(c, { graphBudget: 0 }, env().signal)
+      // 显式 archive/ 是有意引用旧结论，不进退役候选；路径 / 标题 / ID 都算来源已废弃。
+      expect(dreamed.retireCandidates.map((entry) => [entry.entry, entry.reason]).sort()).toEqual(
+        targets.slice(0, 3).map((target) => [`${day(0)} [[${target}]]`, 'source-superseded']).sort(),
+      )
+      const linted = lintLib.memoryLinkIssues(c, (await zk.scanNotes(c)).notes, { completeness: 'complete' })
+      expect(linted.items.map(({ link, reason }) => [link, reason])).toEqual(
+        targets.slice(0, 3).map((target) => [target, 'superseded']),
+      )
     } finally { restore() }
   })
 
-  it('d. 0 子进程探针：调用前后 execStats.calls 不变', async () => {
-    const { c, dir } = await buildFixture('nb-report-d', true)
+  it('d. 直接路径 0 个子进程（报告库函数与工具执行都不启动 zk）', async () => {
+    const { c, dir } = await setup('nb-report-d')
     try {
-      writeSignal(c, {
-        'notes/hot.md': { count: 1, last: day(0), days: [day(0)], queryKinds: ['search'], title: '甲' },
-      })
-      const reportTool = tool(dir, 'zk_memory_report')
+      write(c, 'live.md', note('Live source', day(0)))
+      fs.writeFileSync(path.join(dir, 'MEMORY.md'), `- ${day(0)} [[notes/live.md]]\n`)
       const before = execLib.execStats.calls
-      await reportTool.execute({ band: 'warm' }, env())
-      const mid = execLib.execStats.calls
-      await reportTool.execute({}, env())
-      expect(mid).toBe(before)
+      const report = await memoryReportLib.memoryReport(c)
+      expect(report.entries[0]?.sources).toEqual([{ target: 'notes/live.md', status: 'live' }])
+      await tool(dir, 'zk_memory_report').execute({}, env())
       expect(execLib.execStats.calls).toBe(before)
+    } finally { restore() }
+  })
+
+  it('d2. 不完整扫描不报断链、不触发退役；完整扫描能确认缺失', async () => {
+    const { c, dir } = await setup('nb-report-d2')
+    try {
+      const target = 'Unresolved source title'
+      write(c, 'live.md', note('Live source title', day(0)))
+      write(c, 'other.md', note('Other source title', day(0)))
+      fs.writeFileSync(path.join(dir, 'MEMORY.md'), `- ${day(0)} [[${target}]] [[Live source title]]\n`)
+
+      const complete = await memoryReportLib.memoryReport(c)
+      expect(complete.entries[0]?.sources[0]).toEqual({ target, status: 'missing' })
+
+      // 触顶扫描（2 篇笔记、上限 1）：未命中的目标只能是 unknown，不能报断链。
+      const partial = await memoryReportLib.memoryReport(c, { scanLimit: 1 })
+      expect(partial.entries[0]?.sources[0]).toEqual({ target, status: 'unknown' })
+      expect(['live', 'unknown']).toContain(partial.entries[0]?.sources[1]?.status)
+
+      // 解析失败的扫描：真实 zk 输出后追加一条坏记录 → completeness unknown。
+      const wrapper = path.join(dir, 'zk-malformed')
+      fs.writeFileSync(wrapper, `#!/bin/sh\ncase " $* " in\n  *" list "*) out=$(${JSON.stringify(zkBin)} "$@") || exit $?; printf '%s\\036bad-record\\n' "$out" ;;\n  *) exec ${JSON.stringify(zkBin)} "$@" ;;\nesac\n`, { mode: 0o700 })
+      const wrapped = { ...c, zkPath: wrapper }
+      const unknownReport = await memoryReportLib.memoryReport(wrapped)
+      expect(unknownReport.entries[0]?.sources[0]).toEqual({ target, status: 'unknown' })
+      const dreamed = await dreamLib.dreamNotebook(wrapped, { graphBudget: 0 }, env().signal)
+      expect(dreamed.completeness).toBe('unknown')
+      expect(dreamed.retireCandidates).toEqual([])
+
+      // 共享退役规则：partial 时未确认来源不被当成 source-missing。
+      const retireLib = await import('../src/lib/retire.ts')
+      const advice = retireLib.retireCandidatesOf(
+        c, [], new Date(), { version: 1, since: '', byPath: {} }, 'partial',
+      )
+      expect(advice).toEqual([])
     } finally { restore() }
   })
 
   it('e. 无 MEMORY.md / 空 notebook 不崩，entries 空数组', async () => {
     const { c, dir } = await setup('nb-report-e')
     try {
-      const report = memoryReportLib.memoryReport(c)
+      const report = await memoryReportLib.memoryReport(c)
       expect(report.entries).toEqual([])
       expect(report.counts).toEqual({ total: 0, hot: 0, warm: 0, cold: 0, never: 0 })
-      expect(report.evictionPlan).toEqual({ wouldFreeWords: 0, order: [] })
-      expect(report.retireAdvice).toEqual([])
       const out = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
       expect(out.entries).toEqual([])
       // render 也要能渲染空报告
@@ -8255,6 +8180,11 @@ describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
       })
       const reportTool = tool(dir, 'zk_memory_report')
       const on = await reportTool.execute({ band: 'all', limit: 2 }, env()) as Record<string, unknown>
+      // 收窄后的契约：只有计数 / 条目 / 观测开关；不存在淘汰预告与退役候选。
+      const keys = ['counts', 'entries', 'notebook', 'signalActive']
+      expect(Object.keys(reportTool.output.schema.properties ?? {}).sort()).toEqual(keys)
+      expect((reportTool.output.schema.required as string[]).slice().sort()).toEqual(keys)
+      expect(Object.keys(on).sort()).toEqual(keys)
       expect(undeclaredKeys(on, reportTool.output.schema)).toEqual([])
       expect(lossyPaths(on)).toEqual([])
       // 条件出现的键真的只在条件成立时出现（limit 2 也能看到 band 与 lastRecall）
@@ -8267,9 +8197,10 @@ describe('zk_memory_report：MEMORY 条目级 utility 报告（P0-2）', () => {
       const off = await tool(dir, 'zk_memory_report').execute({}, env()) as Record<string, unknown>
       expect(undeclaredKeys(off, reportTool.output.schema)).toEqual([])
       expect(lossyPaths(off)).toEqual([])
-      // render：信号关闭且有条目时只说真话 —— 提一句 band / lastRecall 缺失
+      // render：观测关闭且有条目时只说真话 —— 提一句不分档 / 不报命中日期
       const blocks = reportTool.output.render({}, off)
-      expect(blocks[0]!.text).toContain('召回信号未开启')
+      expect(blocks[0]!.text).toContain('命中观测已关闭或数据不可用')
+      expect(blocks[0]!.text).not.toContain('未观测到命中')
       expect(blocks[0]!.text).toContain('报告')
     } finally { restore() }
   })

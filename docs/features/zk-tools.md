@@ -32,7 +32,7 @@
 `NoteRecord.id` 取 `metadata.id`，三条构造路径（`toRecord` / `parseLeanList` / `noteFromDisk`）都给；
 LEAN 模板加一列 `{{metadata.id}}`，`parseLeanList` 的定长字段从 11 变 12（`leadAt` 无 snippet 12 / 有 snippet 13）。
 身份判断收在一处：`lib/wikilink.ts` 的 `noteKey()` 有 id 用 `id:xxx`、缺了退回 `path:xxx`；
-`wikiIndex()` 建 `byId`（id → 当前路径），`resolveWikiTarget()` 先查 byId，所以 `[[<id>]]` 改名后仍落到同一篇；
+`wikiIndex()` 建 `byId`（id → 当前路径），直接路径未命中时 `resolveWikiTarget()` 先按 ID、再按标题查询，所以 `[[<id>]]` 改名后仍能落到同一篇；
 `promotionsOf` 用 `noteKey()` 记账，改名后不会把同一篇再报一遍候选。
 `zk_lint` / `zk_dream` 的 `missingId` 是只读计数（非日记、无 id），render 与 CLI report 都报一行「只提示不回填」；
 输出 schema 里 `missingId` 是必填项 —— 所有 schema 都是 `additionalProperties: false`，多一个 key 会让整次调用 invalid output。
@@ -445,29 +445,20 @@ flat（没有 `## Events`）要求 `## HH:MM`，顺序检查跨全文。时间�
 与 `zk_lint.memoryLinks` 同一口径。WORKFLOW.md 补做法、两份 AGENTS 模板各加一句指针，`TEMPLATE_VERSION` 升到 9
 （细节见 `docs/features/memory.md`）。
 
-**MEMORY 条目级 utility 报告.** 新增只读 `zk_memory_report`（`lib/memory-report.ts`）：MEMORY 是每步注入的核心资产，
-但 agent 写 MEMORY 前后都看不到「哪条一直被召回、哪条从未被召回」—— 插件本来就有三份分散信号
-（召回 sidecar 的 count / last / days / queryKinds、`memoryCapacity` 的 `dropCandidates`、`zk_dream` 的 `retireCandidates`），
-这里把它们拼成一份「每条条目的 utility 视图」，全部取现成口径、不新造第三个数：
+**MEMORY 条目级报告.** `zk_memory_report` 只报告现行条目、计数与 search/query/recall 的观测命中，不改笔记、不写 sidecar。
 
-- 参数 `limit`（1–200，默认 50，只分页 `entries`）与 `band`（`all` / `hot` / `warm` / `cold` / `never`，默认 all，只过滤 `entries`）；
-- `entries[]` 只列**活条目**（退役条目不算，与 `memoryCapacity` 同口径）：`entry`（首行摘要 ≤100 字，与 retireCandidates 同一份口径）、
-  `date` / `ageDays`（无日期 -1，不猜）、`words`（countWords）、`sources[]`（每个 `[[来源]]` 的 `live` / `archived` / `missing`）；
-- band 判据纯机械、常量都来自附录 C 的锚点：`hot` = 7 天内被召回（`HOT_DAYS = 7`，`lib/memory-report.ts`）、
-  `warm` = 30 天内（复用 `RECALL_PROTECT_DAYS`）、`cold` = 有记录但更久、`never` = 无记录且 age > 30；
-  **无召回记录但 age ≤ 30 天的年轻条目不归任何 band**（band 键不出现 —— 太新，「没有记录」还不是「从未被用」）；
-- `lastRecall` / `recallDays` / `recallKinds` 仅在召回信号开启且有记录时出现（缺省不编造）；信号关闭时 band 字段整体不出现，
-  输出退化成纯日期表。`counts` 对全部活条目统计、不受 limit / band 过滤影响；信号关闭时四个 band 计数都是 0（render 会说明「没观测 ≠ 没人用」）；
-- `evictionPlan`（`order` + `wouldFreeWords`）与 `memoryCapacity.dropCandidates` 共用同一套排序
-  （`lib/memory.ts` 的 `evictionOrderOf`，含同日按最后召回时间的决胜）—— 预告（`zk_context`）与报告不再有两套排序；
-- `retireAdvice` 直接用 `lib/retire.ts` 的 `retireCandidatesOf`（从 `dream.ts` 提取的共享模块）：与 `zk_dream.retireCandidates`
-  同一集合、同一排序、同一 10 条上限，同一份 MEMORY 不许在两处给出两个「该退役」清单。
+- `entries[]` 不含退役条目：`entry`（首行摘要）、`date` / `ageDays`（无日期为 -1）、`words` 和 `sources[]`。
+  `limit`（1–200，默认 50）和 `band`（默认 `all`）只缩减 `entries`，`counts` 仍统计全部现行条目。
+- `lastRecall` / `recallDays` / `recallKinds` 来自可关联的 sidecar 命中记录；命中只表示检索结果包含来源，
+  不代表条目被使用或阅读。`hot` = 7 天内命中，`warm` = 30 天内，`cold` = 更早，`never` = 条目超过 30 天且未观测到命中。
+  无命中记录且不超过 30 天或无日期的条目不分档；观测关闭或数据不可用时 `signalActive=false`，
+  全部条目不分档、不返回命中日期，忽略 `band` 筛选。
+- 报告不再给淘汰预告或退役候选：淘汰预告仍在 `zk_context.dropCandidates`，退役候选仍在 `zk_dream.retireCandidates`。
+- 来源与 `zk_dream` 共用解析器：路径 / 标题 / ID 三种写法都核对 `status: superseded`；直接路径无需 zk；
+  展示的链接仍有未解析目标时，至多一次有上限的 `zk list`（最多取 `MAX_SCAN + 1` 条以检测触顶）。
+  `archived` 包括归档与手工标记 `status: superseded` 的笔记；扫描不完整或不可用时，未能确认的目标是 `unknown`，不是 `missing`（断链）。
+  dream 不把明确指向归档的有意引用当作来源失效，也不把未知的来源当作退役依据；lint 同样不把未知当断链。
 
-**纯本地读，0 个 zk 子进程**：MEMORY.md + sidecar（可选）+ `memoryCapacity` 同一套投影，`sources` 用现成的 `resolveWikiTarget`；
-wiki 索引**懒构建** —— 先用空索引解析（路径式目标都能中），仅当存在解析不了的目标时才本地 `readdir` 遍历建索引
-（参考 archive-probe 的模式，排除 raw / archive / meta，与 `excludedNames` 同口径；不设上限、不静默截断）。
-**只报告不执行**：不写盘、不改 MEMORY 一个字，淘汰由 agent 用原生 edit 或 `zk_memory_write` 的 retire 落地。
-注意它是「看每条」：`zk_context` 是「看余量」，本工具不重复容量预告。
 
 **写后可读.** `zk_append` / `zk_link` / `zk_new` 的 `summary` 回填 / 改名 / 搬归档之后，
 插件在 `.zk/dsh-index-state.json` 记 `generation`（每次写入 +1）与 `indexedGeneration`（最近一次成功 `zk index` 覆盖到的快照）。

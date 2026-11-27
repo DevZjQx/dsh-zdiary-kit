@@ -171,6 +171,11 @@ export function writeMemory(cfg: Config, input: MemoryWriteInput): MemoryWriteRe
     return reject(base, 'missing-date', '首行要带 YYYY-MM-DD 真实日期；插件不自动补')
   }
 
+  // 真写不能建库；目录缺失不能因索引陈旧误报为来源失效。
+  if (!input.dryRun && !fs.existsSync(path.dirname(file))) {
+    return reject(base, 'no-notebook', '笔记本目录还不存在；先用别的工具或 zk-kit init 建好库再写')
+  }
+
   // 3. 来源：带 [[…]] 且解析到活笔记
   const links = [...entry.matchAll(WIKI_LINK)]
   if (!links.length) {
@@ -236,7 +241,7 @@ export function writeMemory(cfg: Config, input: MemoryWriteInput): MemoryWriteRe
   if (fileStamp(file) !== stamp) {
     return reject(base, 'concurrent-change', '落盘前发现文件被改过（stamp 变了），本次放弃')
   }
-  // 预演不建库，真写也不替调用方建库：目录不存在时给结构化拒绝，别让 atomicWrite 裸抛 ENOENT
+  // 目录也可能在核对来源后被移走。
   if (!fs.existsSync(path.dirname(file))) {
     return reject(base, 'no-notebook', '笔记本目录还不存在；先用别的工具或 zk-kit init 建好库再写')
   }
