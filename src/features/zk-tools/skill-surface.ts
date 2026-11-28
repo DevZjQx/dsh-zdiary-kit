@@ -13,18 +13,17 @@ const skill: SkillRegistrationLike = {
   name: 'zdiary', source: 'runtime', provider: 'dsh-zdiary-kit',
   invocation: { modelInvocable: true, userInvocable: false },
   description: '知识库：查笔记、找来源、写笔记或日记、切库、维护记忆、周审或看统计前加载。',
-  content: `# zdiary 知识库工作流
+  content: `# zdiary
 
-调用 \`zdiary_open\`，用 \`workflow\` 选择满足当前任务的最低档。
+调用 \`zdiary_open\`，用 \`tier\` 选工具档位：
+- \`read\`：查笔记、找来源。
+- \`read_write\`：写笔记、记日记、改链接或切库。
+- \`all\`：全部 \`zk_*\` 工具（含写记忆、周审、统计）。
 
-- \`read\`：只查笔记或找来源。
-- \`read_write\`：查笔记、写笔记、记日记或切库。
-- \`all\`：开放 \`zk_*\` 工具。
-
-- 查找与溯源：读原文核对来源，引用实际路径。
-- 写笔记、日记或改链接：先核对本会话固定的笔记本；只有用户明确要换库才切换。先检查受影响的笔记与链接、核对来源；若库有 WORKFLOW.md，改已有笔记前先读它。列明影响范围和证据；重命名、替换先 dry_run，核对预演并获确认后才实际执行。没有预演参数时，先用只读查询列出拟改内容与范围。
-- 写记忆：先用 zk_context 检查预算与当前库，读取来源原文，核对结论、日期与路径。只用 zk_memory_write 修改 MEMORY.md / USER.md；先 dry_run，确认后再写，并将预演返回的 stamp 作为 expect_stamp。不支持的改写交给人处理。
-- 周审：先只读 zk_lint，再只读 zk_dream；汇报问题、候选与来源，交给人裁决。确认要改记忆后，再走记忆写入流程。
+溯源：读原文，引用实际路径。
+写入：核对当前库，仅按用户明确要求切库。改旧笔记前，若库里有 \`WORKFLOW.md\`，先读并按它确认范围；其他写入先只读核对受影响的笔记、链接和来源，列出拟改内容。重命名或替换：\`dry_run\` → 核对结果 → 用户确认 → 执行。
+写记忆：用 zk_context 查库和预算，读原文核对结论、日期和路径。MEMORY.md / USER.md 只用 zk_memory_write：预演 → 确认 → 带预演的 stamp 作 expect_stamp 写入；不支持的改写交给人。
+周审：只读 zk_lint，再只读 zk_dream。报告问题、候选与来源，由人裁决；获准后走写记忆流程。
 `,
 }
 
@@ -65,8 +64,8 @@ export function registerSkillSurface(host: PluginContext, tools: ToolsLike, buil
     for (const name of ['zdiary_open', ...tierTools.all]) {
       if (get(name)) throw new Error(`${name} 已注册`)
     }
-    const workflowSchema = S.enum('工具档位', [...tiers])
-    const parameters = S.obj('选择工具档位', { workflow: workflowSchema }, ['workflow'])
+    const tierSchema = S.enum('工具档位', [...tiers])
+    const parameters = S.obj('选择工具档位', { tier: tierSchema }, ['tier'])
     // DSH 将同一上下文传给本步全部 when，只需读取一次档位。
     const steps = new WeakMap<ToolActivationContextLike, string[] | null>()
     function admitted(ctx: ToolActivationContextLike): string[] | null {
@@ -90,8 +89,8 @@ export function registerSkillSurface(host: PluginContext, tools: ToolsLike, buil
       parameters,
       output: {
         schema: S.obj('已选择的工具档位', {
-          workflow: workflowSchema, tools: S.arr('选中的工具', S.str('工具名')), persisted: S.bool('已保存到本地'),
-        }, ['workflow', 'tools', 'persisted']),
+          tier: tierSchema, tools: S.arr('选中的工具', S.str('工具名')), persisted: S.bool('已保存到本地'),
+        }, ['tier', 'tools', 'persisted']),
         render(_args, value) {
           const v = value as { tools: string[]; persisted: boolean }
           return [{ type: 'text', text: `下一步至少可用：${v.tools.join('、')}${v.persisted ? '' : '。本地状态未保存；插件重载后需重新选择。'}` }]
@@ -105,9 +104,9 @@ export function registerSkillSurface(host: PluginContext, tools: ToolsLike, buil
         const id = agent?.id
         if (!live || !id) throw new Error('拿不到当前会话 id，或工具已卸载')
         if (!loaded.has(agent)) throw new Error('请先用 skill 加载 zdiary')
-        const { workflow } = args as { workflow: Tier }
+        const { tier } = args as { tier: Tier }
         const dir = markerDir(id)
-        const file = path.join(dir, workflow)
+        const file = path.join(dir, tier)
         let persisted = true
         try {
           fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -115,11 +114,11 @@ export function registerSkillSurface(host: PluginContext, tools: ToolsLike, buil
         } catch {
           persisted = hasMarker(file)
           const previous = volatile.get(id)
-          if (!persisted && (!previous || tiers.indexOf(workflow) > tiers.indexOf(previous))) {
-            volatile.set(id, workflow)
+          if (!persisted && (!previous || tiers.indexOf(tier) > tiers.indexOf(previous))) {
+            volatile.set(id, tier)
           }
         }
-        return { workflow, tools: [...tierTools[workflow]], persisted }
+        return { tier, tools: [...tierTools[tier]], persisted }
       },
     }
     disposers.push(skills.register(skill))

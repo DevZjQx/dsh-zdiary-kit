@@ -203,14 +203,15 @@ describe('技能优先的宿主注册', () => {
         host.result(call, result)
         expect((await host.resolve(agent)).names()).toEqual([])
       }
-      await expect(open.execute({ workflow: 'read' }, exec)).rejects.toThrow('请先用 skill 加载 zdiary')
+      await expect(open.execute({ tier: 'read' }, exec)).rejects.toThrow('请先用 skill 加载 zdiary')
       expect(open.description).not.toMatch(/read|周审|记日记/)
       expect(value?.content).toMatch(/^- `read_write`：.*写笔记/m)
       host.load(agent)
       expect(before.names()).toEqual([])
       expect((await host.resolve(agent)).names()).toEqual(['zdiary_open'])
-      expect(open.parameters).toMatchObject({ properties: { workflow: { enum: ['read', 'read_write', 'all'] } } })
-      await open.execute({ workflow: 'read' }, { agent, signal })
+      expect(open.parameters).toMatchObject({ properties: { tier: { enum: ['read', 'read_write', 'all'] } }, required: ['tier'] })
+      await expect(open.execute({ workflow: 'read' }, { agent, signal })).rejects.toThrow('参数不合法')
+      await open.execute({ tier: 'read' }, { agent, signal })
       expect((await host.resolve(agent)).names()).toEqual(['zdiary_open', 'zk_context', 'zk_query', 'zk_recall', 'zk_search', 'zk_walk'])
     } finally { host.close(); store.writeConfig({ skillFirst: false }) }
   })
@@ -228,10 +229,10 @@ describe('技能优先的宿主注册', () => {
       expect(skill?.content).toContain('只读 zk_lint，再只读 zk_dream')
       expect(skill?.content).toContain('只用 zk_memory_write')
       const open = first.get('zdiary_open')!
-      await expect(open.execute({ workflow: '__proto__' }, { agent, signal })).rejects.toThrow('参数不合法')
-      await expect(open.execute({ workflow: 'read', tool: 'zk_new' }, { agent, signal })).rejects.toThrow('参数不合法')
-      await expect(open.execute({ workflow: 'read' }, { signal })).rejects.toThrow('会话 id')
-      expect(await open.execute({ workflow: 'read' }, { agent, signal })).toMatchObject({ workflow: 'read', persisted: true })
+      await expect(open.execute({ tier: '__proto__' }, { agent, signal })).rejects.toThrow('参数不合法')
+      await expect(open.execute({ tier: 'read', tool: 'zk_new' }, { agent, signal })).rejects.toThrow('参数不合法')
+      await expect(open.execute({ tier: 'read' }, { signal })).rejects.toThrow('会话 id')
+      expect(await open.execute({ tier: 'read' }, { agent, signal })).toMatchObject({ tier: 'read', persisted: true })
       expect(first.names()).toEqual(['zdiary_open'])
       expect(session.sessionNotebook(agent.id)).toBeNull()
       const second = await host.resolve(agent)
@@ -244,22 +245,22 @@ describe('技能优先的宿主注册', () => {
       expect(context.output.schema).toEqual(original.output.schema)
       expect(await context.execute({}, { agent, signal })).toEqual(await original.execute({}, { agent, signal }))
       expect(session.sessionNotebook(agent.id)).toBe('default')
-      for (const workflow of ['write', 'review', 'memory', 'notebook']) {
-        await expect(open.execute({ workflow }, { agent, signal })).rejects.toThrow('参数不合法')
+      for (const tier of ['write', 'review', 'memory', 'notebook']) {
+        await expect(open.execute({ tier }, { agent, signal })).rejects.toThrow('参数不合法')
       }
-      const opened = await open.execute({ workflow: 'all' }, { agent, signal }) as { tools: string[]; persisted: boolean }
+      const opened = await open.execute({ tier: 'all' }, { agent, signal }) as { tools: string[]; persisted: boolean }
       expect(opened.persisted).toBe(true)
       expect([...opened.tools].sort()).toEqual(names)
       expect(second.get('zk_lint')).toBeUndefined()
       const all = ['zdiary_open', ...names].sort()
       const third = await host.resolve(agent)
       expect(third.names()).toEqual(all)
-      await open.execute({ workflow: 'read' }, { agent, signal })
+      await open.execute({ tier: 'read' }, { agent, signal })
       expect((await host.resolve(agent)).names()).toEqual(all)
       host.close()
       expect(third.names()).toEqual([])
       expect(await host.skills.get()).toBeUndefined()
-      await expect(open.execute({ workflow: 'all' }, { agent, signal })).rejects.toThrow('已卸载')
+      await expect(open.execute({ tier: 'all' }, { agent, signal })).rejects.toThrow('已卸载')
       const resumed = await mount()
       try {
         const sameId = { id: agent.id }
@@ -285,7 +286,7 @@ describe('技能优先的宿主注册', () => {
       const first = await host.resolve(agent)
       expect(first.names()).toEqual(['zdiary_open'])
       const open = first.get('zdiary_open')!
-      const args = { workflow: 'read_write' }
+      const args = { tier: 'read_write' }
       const result = await open.execute(args, { agent, signal })
       expect(result).toEqual({ ...args, tools: expected, persisted: true })
       expect(toolLib.validateArgs(open.output!.schema!, result)).toEqual([])
