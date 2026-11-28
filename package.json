@@ -66,5 +66,9 @@
       "platform": "web"
     }
   },
-  "license": "MIT"
+  "license": "MIT",
+  "bundleDependencies": ["zk-kit-core"],
+  "dependencies": {
+    "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#0429bf3827dfd77a4140fe066bf4898fc273471c"
+  }
 }

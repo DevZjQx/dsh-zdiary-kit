@@ -477,6 +477,10 @@ zk-kit doctor                        # 自检：zk / 笔记本 / 模板 / group 
 
 ## 开发
 
+笔记本初始化和 zk 操作由独立维护的 `zk-kit-core` 提供。插件按 GitHub 提交锁定核心，通过 `zk-kit-core/notebook` 和 `zk-kit-core/zk` 导入实现。
+
+更新核心时，在核心仓库运行 `bun run build`，将 `dist/` 随源码一起提交并推送。回到插件仓库，在 `package.json` 中更新核心依赖的提交 SHA，运行 `bun install` 更新锁文件，再运行 `bun run check`。
+
 - 源码全是 `.ts`；宿主半边用 `tsc` 编到 `dist/`（普通 ESM，DSH 用 Node 加载）；
   浏览器半边 `client.ts` 零 import，`postbuild` 把 tsc 补的 `export {}` 删掉，并检查没有顶层声明
   （DSH 会把多个插件的 `client.js` 拼进同一个 combo 脚本，顶层 `const` / `function` 会撞名导致插件不激活）。
