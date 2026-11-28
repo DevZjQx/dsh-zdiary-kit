@@ -113,29 +113,20 @@ describe('技能优先的宿主注册', () => {
   type When = import('../src/lib/dsh.ts').ToolRegistrationOptionsLike['when']
   type Skill = import('../src/lib/dsh.ts').SkillRegistrationLike
   type Agent = { id?: string }
-  const loader = {
-    name: 'skill', parameters: { properties: { name: { type: 'string' } } },
-    output: { schema: { properties: { name: { type: 'string' }, content: { type: 'string' }, provider: { type: 'string' } } } },
-    async execute() {},
-  } as unknown as Tool
-
-  async function mount(opts: { old?: boolean; noLoader?: boolean; noSkills?: boolean; scoped?: boolean; lateLoader?: boolean;
-      failOnce?: string; collision?: Tool; skillCollision?: boolean } = {}) {
+  type ResultListener = Parameters<NonNullable<import('../src/lib/dsh.ts').PluginContext['on']>>[1]
+  async function mount(opts: { old?: boolean; noSkills?: boolean; failOnce?: string; collision?: Tool } = {}) {
     const plugin = (await import('../src/app/plugin.ts')).default
     const registry = new Map<string, { tool: Tool; when?: When }>()
-    if (!opts.noLoader && !opts.scoped && !opts.lateLoader) registry.set('skill', { tool: loader })
     if (opts.collision) registry.set(opts.collision.name, { tool: opts.collision })
-    let scopedLoaderReady = !!opts.scoped
-    const get = (name: string, agent?: Agent) => name === 'skill' && agent?.id === 'without-loader' ? undefined
-      : name === 'skill' && scopedLoaderReady && agent?.id ? loader : registry.get(name)?.tool
+    const get = (name: string) => registry.get(name)?.tool
     const resolve = async (agent: Agent) => {
       const ctx = { agent, signal }
       const admitted = new Map<string, Tool>()
       for (const [name, { tool, when }] of registry) {
-        if (get(name, agent) === tool && (!when || await when(ctx))) admitted.set(name, tool)
+        if (!when || await when(ctx)) admitted.set(name, tool)
       }
       return { get: (name: string) => registry.get(name)?.tool === admitted.get(name) ? admitted.get(name) : undefined,
-        names: () => [...admitted.keys()].filter(name => name !== 'skill' && registry.get(name)?.tool === admitted.get(name)).sort() }
+        names: () => [...admitted.keys()].filter(name => registry.get(name)?.tool === admitted.get(name)).sort() }
     }
     let failOnce = opts.failOnce
     const tools = { get, resolve: opts.old ? undefined : resolve,
@@ -146,27 +137,30 @@ describe('技能优先的宿主注册', () => {
         return () => { if (registry.get(tool.name)?.tool === tool) registry.delete(tool.name) }
       },
     }
-    const foreign = { name: 'zdiary', provider: 'other' } as Skill
-    let loaded: Skill | undefined = opts.skillCollision ? foreign : undefined
+    let loaded: Skill | undefined
     const skills = {
       register(skill: Skill) {
-        // DSH 同层 runtime skill 首个注册获胜，冲突返回 no-op。
-        if (loaded) return () => {}
         loaded = skill
         return () => { if (loaded === skill) loaded = undefined }
       },
       async get() { return loaded },
     }
     const disposers: Array<() => void> = []
-    const services = { tools, skills: opts.noSkills ? undefined : skills, agentPresets: opts.scoped ? {} : undefined }
-    plugin.apply({ get: (name) => services[name as keyof typeof services], effect: (fn) => {
+    const services = { tools, skills: opts.noSkills ? undefined : skills }
+    let listener: ResultListener | undefined
+    plugin.apply({ get: (name) => services[name as keyof typeof services], on(event, fn) {
+      expect(event).toBe('tools/result')
+      listener = fn
+      return () => { listener = undefined }
+    }, effect: (fn) => {
       const dispose = fn(); if (dispose) disposers.push(dispose)
     } } as import('../src/lib/dsh.ts').PluginContext)
-    return { get, resolve, skills, readyLoader() { scopedLoaderReady = true },
+    return { get, resolve, skills, result: (...args: Parameters<ResultListener>) => listener?.(...args),
+      load(agent: Agent) { listener?.({ name: 'skill', agent, signal }, { isError: false, value: loaded }) },
       close() { for (const dispose of disposers.reverse()) dispose() } }
   }
 
-  test('默认全量；开关只在加载时读取，旧宿主或缺技能服务时跳过注册', async () => {
+  test('默认全量；开关只在加载时读取，开启后缺宿主能力不开放内置工具', async () => {
     expect(store.normalizeConfig({}).skillFirst).toBe(false)
     expect(store.normalizeConfig({ skillFirst: 'yes' }).skillFirst).toBe(false)
     expect(store.normalizeConfig({ skillFirst: 'true' }).skillFirst).toBe(true)
@@ -178,49 +172,56 @@ describe('技能优先的宿主注册', () => {
       for (const opts of [{ old: true }, { noSkills: true }]) {
         const host = await mount(opts)
         try {
-          expect((await host.resolve(agent)).names()).toEqual(names)
+          expect((await host.resolve(agent)).names()).toEqual([])
           expect(host.get('zdiary_open')).toBeUndefined()
-          expect(await host.skills.get()).toBeUndefined()
         } finally { host.close() }
       }
     } finally { off.close(); store.writeConfig({ skillFirst: false }) }
   })
 
-  test('无技能加载器或同名加载器契约不兼容时，每步保留全量工具', async () => {
+  test('只有宿主确认成功加载本插件的技能后才能选档，旧工作流标记不恢复', async () => {
     store.writeConfig({ skillFirst: true })
+    const host = await mount()
+    const agent = { id: 'skill-first-load-gate' }
     try {
-      for (const opts of [{ noLoader: true }, { collision: { ...loader, parameters: { properties: { query: { type: 'string' } } } } }]) {
-        const host = await mount(opts)
-        try {
-          expect((await host.resolve({ id: 'unusable-loader' })).names()).toEqual(names)
-          expect((await host.skills.get())?.provider).toBe('dsh-zdiary-kit')
-        } finally { host.close() }
+      const { createHash } = await import('node:crypto')
+      const { WORK_DIR } = await import('../src/config/paths.ts')
+      const legacy = path.join(WORK_DIR, 'workflows', createHash('sha256').update(agent.id).digest('hex'))
+      fs.mkdirSync(legacy, { recursive: true })
+      fs.writeFileSync(path.join(legacy, 'read'), '')
+      fs.writeFileSync(path.join(legacy, 'write'), '')
+      const before = await host.resolve(agent)
+      const open = host.get('zdiary_open')!
+      const value = await host.skills.get()
+      const exec = { name: 'skill', agent, signal }
+      for (const [call, result] of [
+        [exec, { isError: true, value }],
+        [exec, { isError: false, value: { ...value, content: 'foreign' } }],
+        [exec, { isError: false, value: { ...value, provider: 'foreign' } }],
+        [{ ...exec, name: 'other_tool' }, { isError: false, value }],
+      ] as const) {
+        host.result(call, result)
+        expect((await host.resolve(agent)).names()).toEqual([])
       }
-    } finally { store.writeConfig({ skillFirst: false }) }
-  })
-
-  test('Agent scope 技能入口晚于插件就绪时，下一步自动启用技能优先', async () => {
-    store.writeConfig({ skillFirst: true })
-    const host = await mount({ lateLoader: true })
-    const agent = { id: 'skill-first-late-loader' }
-    try {
-      expect((await host.resolve(agent)).names()).toEqual(names)
-      host.readyLoader()
-      expect(host.get('skill')).toBeUndefined()
-      const first = await host.resolve(agent)
-      expect(first.names()).toEqual(['zdiary_open'])
-      await first.get('zdiary_open')!.execute({ workflow: 'read' }, { agent, signal })
+      await expect(open.execute({ workflow: 'read' }, exec)).rejects.toThrow('请先用 skill 加载 zdiary')
+      expect(open.description).not.toMatch(/read|周审|记日记/)
+      expect(value?.content).toMatch(/^- `read_write`：.*写笔记/m)
+      host.load(agent)
+      expect(before.names()).toEqual([])
+      expect((await host.resolve(agent)).names()).toEqual(['zdiary_open'])
+      expect(open.parameters).toMatchObject({ properties: { workflow: { enum: ['read', 'read_write', 'all'] } } })
+      await open.execute({ workflow: 'read' }, { agent, signal })
       expect((await host.resolve(agent)).names()).toEqual(['zdiary_open', 'zk_context', 'zk_query', 'zk_recall', 'zk_search', 'zk_walk'])
-      expect((await host.resolve({ id: 'without-loader' })).names()).toEqual(names)
     } finally { host.close(); store.writeConfig({ skillFirst: false }) }
   })
 
-  test('工作流下一步累加、会话隔离、继续使用原工具契约与笔记本 pin、重载后恢复', async () => {
+  test('档位下一步升级、会话隔离、继续使用原工具契约与笔记本 pin、重载后恢复', async () => {
     const agent = { id: 'skill-first-main' }
     const other = { id: 'skill-first-other' }
     store.writeConfig({ skillFirst: true })
-    const host = await mount({ scoped: true })
+    const host = await mount()
     try {
+      host.load(agent)
       const first = await host.resolve(agent)
       expect(first.names()).toEqual(['zdiary_open'])
       const skill = await host.skills.get()
@@ -235,37 +236,43 @@ describe('技能优先的宿主注册', () => {
       expect(session.sessionNotebook(agent.id)).toBeNull()
       const second = await host.resolve(agent)
       expect(second.names()).toEqual(['zdiary_open', 'zk_context', 'zk_query', 'zk_recall', 'zk_search', 'zk_walk'])
-      expect((await host.resolve(other)).names()).toEqual(['zdiary_open'])
-      expect((await host.resolve({ id: 'without-loader' })).names()).toEqual(names)
+      expect((await host.resolve(other)).names()).toEqual([])
+      expect((await host.resolve({})).names()).toEqual([])
       const context = second.get('zk_context')!
       const original = toolsFeature.buildTools().find(tool => tool.name === 'zk_context')!
       expect(context.parameters).toEqual(original.parameters)
       expect(context.output.schema).toEqual(original.output.schema)
       expect(await context.execute({}, { agent, signal })).toEqual(await original.execute({}, { agent, signal }))
       expect(session.sessionNotebook(agent.id)).toBe('default')
-      await open.execute({ workflow: 'review' }, { agent, signal })
+      for (const workflow of ['write', 'review', 'memory', 'notebook']) {
+        await expect(open.execute({ workflow }, { agent, signal })).rejects.toThrow('参数不合法')
+      }
+      const opened = await open.execute({ workflow: 'all' }, { agent, signal }) as { tools: string[]; persisted: boolean }
+      expect(opened.persisted).toBe(true)
+      expect([...opened.tools].sort()).toEqual(names)
       expect(second.get('zk_lint')).toBeUndefined()
+      const all = ['zdiary_open', ...names].sort()
       const third = await host.resolve(agent)
-      expect(third.names()).toContain('zk_search')
-      expect(third.names()).toContain('zk_dream')
-      expect(third.get('zk_memory_write')).toBeUndefined()
+      expect(third.names()).toEqual(all)
+      await open.execute({ workflow: 'read' }, { agent, signal })
+      expect((await host.resolve(agent)).names()).toEqual(all)
       host.close()
       expect(third.names()).toEqual([])
       expect(await host.skills.get()).toBeUndefined()
-      await expect(open.execute({ workflow: 'write' }, { agent, signal })).rejects.toThrow('已卸载')
+      await expect(open.execute({ workflow: 'all' }, { agent, signal })).rejects.toThrow('已卸载')
       const resumed = await mount()
       try {
-        const next = await resumed.resolve({ id: agent.id })
-        expect(next.names()).toContain('zk_search')
-        expect(next.names()).toContain('zk_lint')
-        expect(next.get('zk_new')).toBeUndefined()
-        expect((await resumed.resolve(other)).names()).toEqual(['zdiary_open'])
+        const sameId = { id: agent.id }
+        expect((await resumed.resolve(sameId)).names()).toEqual([])
+        resumed.load(sameId)
+        expect((await resumed.resolve(sameId)).names()).toEqual(all)
+        expect((await resumed.resolve(other)).names()).toEqual([])
         expect(session.sessionNotebook(agent.id)).toBe('default')
       } finally { resumed.close() }
     } finally { host.close(); store.writeConfig({ skillFirst: false }) }
   })
 
-  test('read_write 一次选择读写并集，下一步生效并在重载后恢复', async () => {
+  test('read_write 一次开放读写工具，下一步生效并在重载后恢复', async () => {
     const agent = { id: 'skill-first-read-write' }
     const other = { id: 'skill-first-read-write-other' }
     const expected = ['zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_context',
@@ -274,6 +281,7 @@ describe('技能优先的宿主注册', () => {
     store.writeConfig({ skillFirst: true })
     const host = await mount()
     try {
+      host.load(agent)
       const first = await host.resolve(agent)
       expect(first.names()).toEqual(['zdiary_open'])
       const open = first.get('zdiary_open')!
@@ -284,10 +292,11 @@ describe('技能优先的宿主注册', () => {
       expect(await open.execute(args, { agent, signal })).toEqual(result)
       expect(first.names()).toEqual(['zdiary_open'])
       expect((await host.resolve(agent)).names()).toEqual(visible)
-      expect((await host.resolve(other)).names()).toEqual(['zdiary_open'])
+      expect((await host.resolve(other)).names()).toEqual([])
       host.close()
       const resumed = await mount()
       try {
+        resumed.load(agent)
         expect((await resumed.resolve(agent)).names()).toEqual(visible)
       } finally { resumed.close() }
     } finally { host.close(); store.writeConfig({ skillFirst: false }) }
@@ -297,17 +306,15 @@ describe('技能优先的宿主注册', () => {
     const agent = { id: 'skill-first-collision' }
     store.writeConfig({ skillFirst: true })
     try {
-      const builtin = { ...loader, name: 'zk_walk' }
-      const opener = { ...loader, name: 'zdiary_open' }
-      for (const opts of [{ failOnce: 'zk_new' }, { collision: builtin }, { collision: opener }, { skillCollision: true }]) {
+      const builtin = toolsFeature.buildTools().find(tool => tool.name === 'zk_walk')!
+      const opener = { ...builtin, name: 'zdiary_open' }
+      for (const opts of [{ failOnce: 'zk_new' }, { collision: builtin }, { collision: opener }]) {
         const host = await mount(opts)
         try {
-          expect((await host.resolve(agent)).names()).toEqual('collision' in opts && opts.collision === opener ? [opener.name, ...names] : names)
-          expect((await host.skills.get())?.provider).toBe('skillCollision' in opts ? 'other' : undefined)
+          expect((await host.resolve(agent)).names()).toEqual('collision' in opts ? [opts.collision!.name] : [])
+          expect(await host.skills.get()).toBeUndefined()
         } finally { host.close() }
         if ('collision' in opts) expect(host.get(opts.collision!.name)).toBe(opts.collision)
-        if ('skillCollision' in opts) expect((await host.skills.get())?.provider).toBe('other')
-        expect(host.get('skill')).toBe(loader)
       }
     } finally { store.writeConfig({ skillFirst: false }) }
   })

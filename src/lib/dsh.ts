@@ -48,7 +48,6 @@ export interface ToolRegistrationOptionsLike {
 export interface ToolsLike {
   register(definition: ToolDefinitionLike, options?: ToolRegistrationOptionsLike): () => void
   get?(name: string, scope?: ToolRunContextLike['agent']): ToolDefinitionLike | undefined
-  executable?(name: string, scope?: ToolRunContextLike['agent']): ToolDefinitionLike | undefined
   /** 0.2.2-rc.5 的逐步选择能力。插件只检测，不自行调用。 */
   resolve?(context: ToolActivationContextLike): Promise<unknown>
 }
@@ -64,8 +63,6 @@ export interface SkillRegistrationLike {
 
 export interface SkillsLike {
   register(skill: SkillRegistrationLike): () => void
-  get(name: string, options: { cwd: string; scope?: ToolRunContextLike['agent']; signal?: AbortSignal }):
-    Promise<SkillRegistrationLike | undefined>
 }
 
 export interface ConnectionLike {
@@ -99,6 +96,9 @@ export interface SystemPromptLike {
 }
 
 export interface PluginContext {
+  on?(event: 'tools/result', listener: (
+    exec: ToolRunContextLike & { name: string }, result: { isError: boolean; value?: unknown },
+  ) => void): () => void
   get<T = unknown>(name: string): T | undefined
   /** cordis 延迟注入：service 就绪后回调；宿主没有该 service 时永不回调 */
   inject?(deps: string[], callback: (ctx: PluginContext) => void): unknown

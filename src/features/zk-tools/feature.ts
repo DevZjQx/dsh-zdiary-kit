@@ -14,7 +14,7 @@ import path from 'node:path'
 import type { Config } from '../../config/store.ts'
 import { config, notebookInfos, selectNotebook } from '../../config/store.ts'
 import { configFor, pinSession, sessionNotebook, sessionState } from '../../config/session.ts'
-import type { SkillsLike, ToolsLike, ToolDefinitionLike, ContentBlockLike, ToolRunContextLike } from '../../lib/dsh.ts'
+import type { PluginContext, SkillsLike, ToolsLike, ToolDefinitionLike, ContentBlockLike, ToolRunContextLike } from '../../lib/dsh.ts'
 import { disposeRegistrations, registerSkillSurface } from './skill-surface.ts'
 import { defaultNotebook, expandHome, processWorkspace, resolveInWorkspace } from '../../config/paths.ts'
 import { S, validateArgs } from '../../lib/tool.ts'
@@ -2462,11 +2462,11 @@ export function buildTools(workspaceOf?: WorkspaceOf): ToolDefinitionLike[] {
 }
 
 /** 只清理本次注册拿到的 disposer；单个名字冲突不拖垮其他工具。 */
-export function registerZkTools(tools: ToolsLike, workspaceOf: WorkspaceOf, skills?: SkillsLike) {
+export function registerZkTools(host: PluginContext, tools: ToolsLike, workspaceOf: WorkspaceOf, skillFirst: boolean, skills?: SkillsLike) {
   const { builtins, aliases } = buildToolGroups(workspaceOf)
-  const surface = skills && registerSkillSurface(tools, skills, builtins, workspaceOf)
+  const surface = skillFirst && registerSkillSurface(host, tools, builtins, skills)
   const disposers = surface ? [surface.dispose] : []
-  for (const tool of surface ? aliases : [...builtins, ...aliases]) {
+  for (const tool of skillFirst ? aliases : [...builtins, ...aliases]) {
     try {
       if (tools.get?.(tool.name)) throw new Error('同名工具已注册')
       disposers.push(tools.register(tool))

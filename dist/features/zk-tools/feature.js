@@ -2286,11 +2286,11 @@ export function buildTools(workspaceOf) {
     return [...builtins, ...aliases];
 }
 /** 只清理本次注册拿到的 disposer；单个名字冲突不拖垮其他工具。 */
-export function registerZkTools(tools, workspaceOf, skills) {
+export function registerZkTools(host, tools, workspaceOf, skillFirst, skills) {
     const { builtins, aliases } = buildToolGroups(workspaceOf);
-    const surface = skills && registerSkillSurface(tools, skills, builtins, workspaceOf);
+    const surface = skillFirst && registerSkillSurface(host, tools, builtins, skills);
     const disposers = surface ? [surface.dispose] : [];
-    for (const tool of surface ? aliases : [...builtins, ...aliases]) {
+    for (const tool of skillFirst ? aliases : [...builtins, ...aliases]) {
         try {
             if (tools.get?.(tool.name))
                 throw new Error('同名工具已注册');
