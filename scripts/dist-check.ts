@@ -42,8 +42,9 @@ if (dist === '') {
   process.exit(0)
 }
 
-if (changes('src') !== '') {
-  console.log('· src 还有未提交改动（在开发中），跳过 dist 漂移检查 —— 提交时记得把 dist 一起带上')
+const buildInputs = ['src', 'scripts/postbuild.ts', 'scripts/embed-core.ts', 'package.json', 'bun.lock']
+if (buildInputs.some(p => changes(p) !== '')) {
+  console.log('· 构建输入还有未提交改动，跳过 dist 漂移检查 —— 提交时记得把 dist 一起带上')
   process.exit(0)
 }
 

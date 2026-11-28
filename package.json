@@ -36,10 +36,10 @@
     "icon.svg"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && bun scripts/postbuild.ts",
+    "build": "tsc -p tsconfig.build.json && bun scripts/postbuild.ts && bun scripts/embed-core.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun scripts/test.ts",
-    "check": "bun run typecheck && bun run build && bun run check:dist && bun run test",
+    "check": "bun run typecheck && bun run build && bun run check:dist && bun scripts/check-runtime.ts && bun run test",
     "check:dist": "bun scripts/dist-check.ts",
     "cli": "bun src/cli.ts",
     "smoke": "bun scripts/smoke.ts && bun scripts/docs.ts",
@@ -51,7 +51,8 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#0429bf3827dfd77a4140fe066bf4898fc273471c"
   },
   "engines": {
     "node": ">=20",
@@ -66,9 +67,5 @@
       "platform": "web"
     }
   },
-  "license": "MIT",
-  "bundleDependencies": ["zk-kit-core"],
-  "dependencies": {
-    "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#0429bf3827dfd77a4140fe066bf4898fc273471c"
-  }
+  "license": "MIT"
 }

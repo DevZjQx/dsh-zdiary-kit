@@ -1,1 +1,1 @@
-export * from 'zk-kit-core/notebook';
+export * from '../zk-kit-core/lib/notebook.js';

@@ -1,1 +1,1 @@
-export * from 'zk-kit-core/zk';
+export * from '../zk-kit-core/lib/zk.js';
