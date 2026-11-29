@@ -62,13 +62,7 @@
 提示「已刷新，请确认后重新保存」。不这样做的话，设置页整份回传的表单会把别人刚切的 `active` 静默覆盖回去。
 服务端合并写本身也在跨进程文件锁（`lib/lock`）里读-合并-写，两个进程同时保存不会丢更新。
 
-命令行 `zk-kit config get|set` 读写的是同一份配置、同一套归一化与告警口径（**都只改配置不建目录**），
-只是没有浏览器：改完要自己跑 `zk-kit init`（对应设置页的「初始化 / 补建」）。
-`config set structure=…` 改的是**当前笔记本**的结构；派生键 `notebook` / `notebooks` 不接受单键赋值（报错并指路）。
-多笔记本走 `zk-kit notebooks [add 名 路径 | use 名 | remove 名]`：它改的是 `notebooks` 与 `active`，
-`use` / `remove` 触发的切换会自动建好目标笔记本；`remove` 只移除配置条目，磁盘目录与笔记保留。
-改目录 / `dailyGroup` 后，`.zk/config.toml` 不会自动跟着变：`zk-kit groups` 看差异，`--fix` 只改插件建的 group（写前备份）。
-`notebook` 与 `structure` 是派生的（`notebooks[active]`），不落盘。
+设置页和 CLI 共用配置文件。`zk-kit config set` 只写配置，设置页在保存时切换 `active` 则会尝试补建目标库。通用配置键、多笔记本命令与 group 修复见核心库 README 的文档导航。[zk-kit-core](https://github.com/DevZjQx/zk-kit-core)
 
 **Does not own.** 工具的注册与执行；zk 命令的正确性；模板 / group / `AGENTS.md` 的写入与结构检查（`lib/notebook`）。
 「字段加在哪」：labels/hints 加在 `client.ts` 的 `FIELDS`，键加在 `config/store.ts` 的 `DEFAULTS` ——
