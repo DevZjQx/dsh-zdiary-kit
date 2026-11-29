@@ -52,7 +52,7 @@
   "devDependencies": {
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2",
-    "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#0429bf3827dfd77a4140fe066bf4898fc273471c"
+    "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#db85ef5e9beeba0ad18eb070be921248130f03bd"
   },
   "engines": {
     "node": ">=20",

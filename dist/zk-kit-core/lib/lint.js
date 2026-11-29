@@ -359,6 +359,9 @@ export function formatLintExtras(r) {
             (emptySections.skipped > 0 ? `（另有 ${emptySections.skipped} 篇没读：文件过大或读不出来）` : '') +
             '（只报告，不改写）');
     }
+    else if (emptySections && emptySections.skipped > 0) {
+        lines.push(`⚠️ 空模板小节扫描不完整：${emptySections.skipped} 篇没读（文件过大或读不出来）`);
+    }
     const bodyTags = r.bodyTags;
     if (bodyTags && bodyTags.notes > 0) {
         const listed = bodyTags.items.slice(0, 5);

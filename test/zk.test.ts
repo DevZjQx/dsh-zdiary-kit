@@ -28,6 +28,7 @@ const notebookLib = await import('../src/lib/notebook.ts')
 const agentsTpl = await import('../src/lib/agents-template.ts')
 const notebookConfig = await import('../src/lib/notebook-config.ts')
 const lintLib = await import('../src/lib/lint.ts')
+const sectionsLib = await import('../src/lib/sections.ts')
 const dreamLib = await import('../src/lib/dream.ts')
 const toolsFeature = await import('../src/features/zk-tools/feature.ts')
 const settingsFeature = await import('../src/features/settings/feature.ts')
@@ -1639,6 +1640,13 @@ describe('建完收尾：摘要', () => {
     // 只提示、不静默折叠：模板那一节还在（删不删由调用方决定）
     const raw = fs.readFileSync(created.absPath, 'utf8')
     expect(raw).toContain('## Summary\n\n## Content\n\n## 一句话')
+
+    const commented = await zk.createNote(collide, {
+      title: '带注释的空壳',
+      dir: 'notes/concepts',
+      content: '<!-- 占位 -->\n\n  ## 自定义\n\n正文一句',
+    })
+    expect(commented.emptyTemplateSections).toEqual(['Content'])
 
     // 正文写在 Content 下面：没有空壳，不误报
     const plain = await zk.createNote(collide, { title: '正常小节', dir: 'notes/concepts', content: '正文一句' })
@@ -4020,6 +4028,34 @@ describe('0.8.x：记忆与笔记本加固', () => {
 
     // layered 的分层目录本来就在配置里，不算多余
     expect(notebookLib.structureStatus(store.normalizeConfig({ notebook: dir, structure: 'layered' })).extra).toEqual([])
+  })
+
+  test('空模板小节：兼容 CRLF、缩进和 HTML 块注释，保留行号', () => {
+    const scan = sectionsLib.emptyTemplateSlots
+    const note = [
+      '---', 'title: 示例', '---', '', '   ## Content ###',
+      '<!-- 占位', '```md', '## 注释里的假标题', '-->', '', '  ## 自定义', '正文',
+    ].join('\r\n')
+    expect(scan(note)).toEqual([{ heading: 'Content', line: 5 }])
+    expect(scan('## Content\n\n## 自定义\n<!-- 还没有正文 -->')).toEqual([])
+    expect(scan('## Content\n\n<!--\n## 假标题\n正文示例\n-->')).toEqual([])
+    expect(scan('## Content\n<!-- 占位 -->正文\n## 自定义\n正文')).toEqual([])
+    expect(scan('## Content\n```md\n<!--\n## 假标题\n```\n## 自定义\n正文')).toEqual([])
+    expect(scan('## Content\n\n## 自定义\n```md\n<!-- 示例 -->\n```')).toEqual([{ heading: 'Content', line: 1 }])
+    expect(scan('## Content\n\n    ## 四空格不是标题\n    正文')).toEqual([])
+  })
+
+  it('扫描跳过了文件时，即使没有发现空模板小节也在摘要提示', async () => {
+    const cfg = fresh('nb-empty-sections-skipped', 'layered')
+    await notebookLib.ensureNotebook(cfg)
+    const baseline = await lintLib.lintNotebook(cfg)
+    const note = { path: 'notes/concepts/large.md', title: '大文件' } as Parameters<typeof lintLib.emptySectionStatus>[1][number]
+    const abs = path.join(cfg.notebook, note.path)
+    fs.writeFileSync(abs, 'x'.repeat(lintLib.EMPTY_SECTION_MAX_BYTES + 1))
+    const emptySections = lintLib.emptySectionStatus(cfg, [note], () => false)
+    expect(emptySections).toEqual({ scanned: 0, skipped: 1, notes: 0, total: 0, truncated: false, items: [] })
+    expect(lintLib.formatLintExtras({ ...baseline, emptySections }).join('\n')).toContain('空模板小节扫描不完整：1 篇没读')
+    expect(lintLib.formatLintExtras(baseline).join('\n')).not.toContain('空模板小节扫描不完整')
   })
 
   it('P1：空模板小节单列一桶；日记版式的空节与正常笔记不报', async () => {
