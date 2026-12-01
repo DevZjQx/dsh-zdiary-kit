@@ -8,18 +8,26 @@ const highestFirst = [...tiers].reverse();
 const skill = {
     name: 'zdiary', source: 'runtime', provider: 'dsh-zdiary-kit',
     invocation: { modelInvocable: true, userInvocable: false },
-    description: '知识库：查笔记、找来源、写笔记或日记、切库、维护记忆、周审或看统计前加载。',
+    description: '操作 zdiary 知识库前加载：查笔记或核对来源、写笔记或记日记、改链接或切库、维护记忆、做周审或看统计。',
     content: `# zdiary
 
-调用 \`zdiary_open\`，用 \`tier\` 选工具档位：
-- \`read\`：查笔记、找来源。
-- \`read_write\`：写笔记、记日记、改链接或切库。
-- \`all\`：全部 \`zk_*\` 工具（含写记忆、周审、统计）。
+## 开放工具
 
-溯源：读原文，引用实际路径。
-写入：核对当前库，仅按用户明确要求切库。改旧笔记前，若库里有 \`WORKFLOW.md\`，先读并按它确认范围；其他写入先只读核对受影响的笔记、链接和来源，列出拟改内容。重命名或替换：\`dry_run\` → 核对结果 → 用户确认 → 执行。
-写记忆：用 zk_context 查库和预算，读原文核对结论、日期和路径。MEMORY.md / USER.md 只用 zk_memory_write：预演 → 确认 → 带预演的 stamp 作 expect_stamp 写入；不支持的改写交给人。
-周审：只读 zk_lint，再只读 zk_dream。报告问题、候选与来源，由人裁决；获准后走写记忆流程。
+调用 \`zdiary_open({ tier: "…" })\`，选能完成任务的最低档。
+- \`read\`：查笔记、读原文、找来源。
+- \`read_write\`：读写笔记、记日记、改链接、重命名、替换旧笔记或切库。
+- \`all\`：全部内置工具；写记忆、周审、看统计用这一档。
+
+## 查阅与写入
+
+- **溯源**：读原文，引用实际路径。
+- **写入前**：先用 \`zk_context\` 核对当前库；只在用户明确要求时切库。改已有笔记前，若有 \`WORKFLOW.md\`，先读并按它列清单、等用户确认。其他写入先只读核对受影响的笔记、链接和来源，列出拟改内容。
+- **重命名或替换**：用 \`zk_rename\` 或 \`zk_supersede\`，先传 \`dry_run: true\` 查看影响清单，核对后请用户确认，再传 \`dry_run: false\` 执行。
+
+## 记忆与周审
+
+- **写记忆**：用 \`zk_context\` 核对当前库和记忆预算，读原文核对结论、日期和来源路径。直接修改 \`MEMORY.md\` / \`USER.md\` 只用 \`zk_memory_write\`：先以 \`dry_run: true\` 预演，用户确认后以 \`dry_run: false\` 执行，并把预演返回的 \`stamp\` 传给 \`expect_stamp\`。工具不支持的改写交给用户处理。
+- **周审**：先运行只读的 \`zk_lint\`，再运行只读的 \`zk_dream\`。报告问题、候选和来源，等用户裁决；获准写入记忆后，按上面的写记忆流程执行。
 `,
 };
 export function disposeRegistrations(disposers) {

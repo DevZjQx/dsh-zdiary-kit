@@ -227,8 +227,8 @@ describe('技能优先的宿主注册', () => {
       const first = await host.resolve(agent)
       expect(first.names()).toEqual(['zdiary_open'])
       const skill = await host.skills.get()
-      expect(skill?.content).toContain('只读 zk_lint，再只读 zk_dream')
-      expect(skill?.content).toContain('只用 zk_memory_write')
+      expect(skill?.content).toMatch(/周审.*只读.*`zk_lint`.*只读.*`zk_dream`/)
+      expect(skill?.content).toMatch(/写记忆.*只用 `zk_memory_write`.*`stamp`.*`expect_stamp`/)
       const open = first.get('zdiary_open')!
       await expect(open.execute({ tier: '__proto__' }, { agent, signal })).rejects.toThrow('参数不合法')
       await expect(open.execute({ tier: 'read', tool: 'zk_new' }, { agent, signal })).rejects.toThrow('参数不合法')
