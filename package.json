@@ -39,7 +39,7 @@
     "build": "tsc -p tsconfig.build.json && bun scripts/postbuild.ts && bun scripts/embed-core.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun scripts/test.ts",
-    "check": "bun run typecheck && bun run build && bun run check:dist && bun scripts/check-runtime.ts && bun run test",
+    "check": "bun run typecheck && bun run build && bun run check:dist && bun scripts/check-runtime.ts && bun scripts/ptc-smoke.ts && bun run test",
     "check:dist": "bun scripts/dist-check.ts",
     "cli": "bun src/cli.ts",
     "smoke": "bun scripts/smoke.ts && bun scripts/docs.ts",
@@ -47,12 +47,13 @@
     "bench": "bun scripts/bench.ts",
     "docs": "bun scripts/docs.ts",
     "version": "bun scripts/sync-version.ts",
-    "prepublishOnly": "bun run check"
+    "prepublishOnly": "bun run check",
+    "ptc-smoke": "bun scripts/ptc-smoke.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2",
-    "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#77329e0bb3b157ed453960a89eec7ee5a04d78a6"
+    "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#36cfd3ee689001895e584cd5db1532b6fd35d782"
   },
   "engines": {
     "node": ">=20",

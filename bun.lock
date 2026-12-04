@@ -7,7 +7,7 @@
       "devDependencies": {
         "@types/node": "^26.6.5",
         "typescript": "^7.0.2",
-        "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#77329e0bb3b157ed453960a89eec7ee5a04d78a6",
+        "zk-kit-core": "git+https://github.com/DevZjQx/zk-kit-core.git#36cfd3ee689001895e584cd5db1532b6fd35d782",
       },
     },
   },
@@ -58,6 +58,6 @@
 
     "undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
-    "zk-kit-core": ["zk-kit-core@github:DevZjQx/zk-kit-core#77329e0", { "bin": { "zk-kit": "dist/cli.js" } }, "DevZjQx-zk-kit-core-77329e0", "sha512-WmqrsD0FcsCbhpHd5JTg4C0hc5WtYblQtJVGZfDwTrfwj7eEw1x0s12fqw6kzfizfWE7iM7e3s1sivRJjs4AGg=="],
+    "zk-kit-core": ["zk-kit-core@github:DevZjQx/zk-kit-core#36cfd3e", { "bin": { "zk-kit": "dist/cli.js" } }, "DevZjQx-zk-kit-core-36cfd3e", "sha512-RSGfv7hkjvMkFgvcfn/YzJAJS9djOjQMJPxtp3B+Cvk1bM8oyIOnKeupMuokkDocaUgFXR3Q5XjAoXges8L31A=="],
   }
 }

@@ -6,7 +6,7 @@
 因为它每轮随 tool schema 注入；各输出字段、实现口径与边界的完整说明见本文档对应章节，不进每轮注入。
 与 `AGENTS.md` / `WORKFLOW.md` 重复的规则仍留在描述里，headless 宿主由 `zk_context` 兜底。
 
-**Owns.** 18 个内置工具定义（`zk_search` / `zk_query` / `zk_recall` / `zk_walk` / `zk_new` / `zk_batch` / `zk_append` / `zk_daily` / `zk_link` /
+**Owns.** 17 个内置工具定义（`zk_search` / `zk_query` / `zk_recall` / `zk_walk` / `zk_new` / `zk_append` / `zk_daily` / `zk_link` /
 `zk_supersede` / `zk_rename` / `zk_context` / `zk_memory_write` / `zk_memory_report` / `zk_lint` / `zk_dream` / `zk_stats` / `zk_use`）以及笔记本
 `.zk/config.toml` 的 `[alias]` 派生的 `zk_<别名>` 工具：
 参数 schema、输出 schema、render、每个工具自己的 `ensureNotebook` 与参数校验。
@@ -30,7 +30,7 @@
 
 `skillFirst` 默认关闭，保存后须重载插件或重启 DSH。开启需宿主支持逐步工具选择和技能加载（例如 DSH 0.2.2-rc.5）；能力不足时不开放内置工具。需要直接使用内置工具时可关闭此设置并重载。
 
-先调用 `skill({ name: "zdiary" })`。宿主确认成功加载本插件的技能后，下一步才会显示 `zdiary_open`。按技能指引用 `tier` 选档，例如 `zdiary_open({ tier: "read_write" })`；返回值也用 `tier`。三个档位是 `read`（5 个工具）、`read_write`（13 个工具）和 `all`（全部 18 个内置工具）。
+先调用 `skill({ name: "zdiary" })`。宿主确认成功加载本插件的技能后，下一步才会显示 `zdiary_open`。按技能指引用 `tier` 选档，例如 `zdiary_open({ tier: "read_write" })`；返回值也用 `tier`。四个档位依次包含前档：`read`（5 个查询工具）、`write`（10 个：加新建 / 追加 / 双链 / 日记 / 切库）、`read_write`（12 个：再加改名 / 废弃）和 `all`（全部 17 个，含记忆 / 周审 / 统计）。
 
 档位从下一步起生效，同一会话只升不降。选档只改变工具可见性，不执行笔记操作，也不是权限控制；周审需要强制只读时，由宿主限制写入工具。原工具的参数、返回格式与业务守卫不变，别名仍由 `aliasTools` 单独控制。
 
@@ -46,11 +46,11 @@ LEAN 模板加一列 `{{metadata.id}}`，`parseLeanList` 的定长字段从 11 �
 `promotionsOf` 用 `noteKey()` 记账，改名后不会把同一篇再报一遍候选。
 `zk_lint` / `zk_dream` 的 `missingId` 是只读计数（非日记、无 id），render 与 CLI report 都报一行「只提示不回填」；
 输出 schema 里 `missingId` 是必填项 —— 所有 schema 都是 `additionalProperties: false`，多一个 key 会让整次调用 invalid output。
-不做：批量回填、把 `id` 加进 `zk_new` 返回、把 dedup / supersede / rename 的 path+title 键改造成 id 键（那是迁移，单独一轮）；
+不做：批量回填（PTC 里用 `run_code` 循环调用即可）、把 dedup / supersede / rename 的 path+title 键改造成 id 键（那是迁移，单独一轮）；
 相似标题继续只作 warning，不升级为去重方案。
 
 **Alias tools（`zk_<别名>`）.** 默认**不注册**：`aliasTools` 为 false 时 `buildTools` 连 `.zk/config.toml` 都不读，
-内置工具固定 18 个。别名是 `$SHELL -c` 的任意命令，注册成工具等于把它交到模型手里，所以要人显式打开
+内置工具固定 17 个。别名是 `$SHELL -c` 的任意命令，注册成工具等于把它交到模型手里，所以要人显式打开
 （设置页「工具」组的复选框，或 `zk-kit config set aliasTools=true`，只认 `true`；拼错的值归一化成 false 并在 `config set` 时回显）。
 打开后，插件加载时读所有已配置笔记本的 `.zk/config.toml`，把 `[alias]` 表里未注释的键注册成工具；
 同名只取第一本。工具名用下划线而不是点号：DSH 的 function-name 契约是 `[A-Za-z0-9_-]`（`zk.lucky` 会被 provider 拒绝）。
@@ -91,7 +91,7 @@ stdout 原样返回（不做 JSON 解析），超过 `maxReadChars` 截断；exi
 `SEARCH_LEAN_TEMPLATE`，比全量扫描的精简格式多一列 `{{snippets}}`；无 `query` 时不加，避免全库多背正文。
 `status` 缺省按 `active` 算（`include_archived: true` 且未显式给 status 是例外）：0.1.0 的老笔记没有 frontmatter，不这样兜，flat vault 上一条都查不出来。
 `type: daily` 按 `cfg.dailyDir` 路径匹配：layered 日记模板没有 frontmatter，老日记也没有；只按 `metadata.type` 比对的话，枚举里的 `daily` 永远命中 0 条。
-`zk_new` 撞名直接报错（`zk new` 遇到同名文件是 exit 0 + 不写内容），不自动加后缀。
+`zk_new` 撞名默认直接报错（`zk new` 遇到同名文件是 exit 0 + 不写内容），不自动加后缀；PTC 循环里传 `on_conflict: "skip"` 则不建、把已有那篇当结果返回（`created: false`），循环不用 try/catch。
 flat 的随机 `{{id}}` 文件名撞不上，所以在建之前按标题查重一次（只查可见笔记，归档旧结论可复用标题）；
 layered 同目录同名靠 `{{slug title}}` 文件名拦住，不同目录允许同名（交给 `zk_lint` 提示）。
 文件名默认来自标题 slug：中文标题会生成很长的拼音文件名，所以 `zk_new` 支持 `name` 直接给 basename
@@ -109,16 +109,19 @@ layered 的 `entry.md` / `source.md` 天生带 `tags: []` —— 以前工具无
 （`zk list --tag` 对 `tags: [落点, C++]` 与正文 `#落点` 一样命中，带空格 / 标点的会加双引号），所以这不是降级。
 收尾时只撤**我们自己追加的那一行**：正文里用户手写的 `#标签` 一个字都不动；正文已经写过同一个标签时也不重复追加
 （边界按标签字符判断，`#素材库` 不会挡住 `#素材`）。flat / 自定义模板没这一格，行为与以前逐字相同。
-`summary` 写进模板的 `## Summary`：这一节模板里天生是空的，而 `{{content}}` 落在 `## Content` 下面 —— 不给 `summary`，
-它没有任何写入路径能填。flat / 自定义模板没有这一节时，在一级标题下面补一节；正文里自己写了 Summary 就不覆盖，
-一个字都不改，返回 `summaryApplied: false` 和 `summaryWarning`（工具层与 CLI 都据此告警）。
+`summary` 写进模板的 `## Summary`：这一节模板里天生是空的，而 `{{content}}` 落在 `## Content` 下面。
+flat / 自定义模板没有这一节时，在一级标题下面补一节；正文里自己写了 Summary 就不覆盖（`summaryApplied: false` +
+`summaryWarning`，工具层与 CLI 都据此告警）。
 没有告警时输出里不带 `summaryWarning` 这个键：宿主按无损 JSON 校验工具输出，值为 `undefined` 的字段会让整次调用报
 `invalid output` —— 文件已经建好，模型却拿不到 `path`。
-只填不删：正文里多写一节 `## Content` 之类属于排版噪音，靠 `body` 的入参说明去避免，不在建完收尾时静默改正文。
-`emptyTemplateSections`：正文第一行就是 `##` 时，模板的内容槽（`Content` / `Key claims` / `Quotes`）会被挤成空壳 ——
-`{{content}}` 落在它们后面，内容其实没缺。建完收尾时按 `lib/sections.ts` 的同一份判定把空着的槽列出来（只提示，不改正文）：
-判定要求「槽空着」且「另有一个有内容的 `##` 小节」，所以新建的空笔记、只含代码块的小节、`## Summary` / `## Links` 都不会误报。
-修法是把正文并进那一节，或删掉那行空标题；`zk_lint` 的 `emptySections` 会复查存量。
+**模板槽合并**（`mergeTemplateSlots`，与 `lib/sections.ts` 同一份实现）：正文自己写了 `## Summary` / `## Content` /
+`## Key claims` / `## Quotes` / `## Links` 时，建完把后出现的那份内容搬进模板的槽、删掉重复标题；`## Links` 按行去重。
+搬完仍空着的内容槽（Content / Key claims / Quotes）在别处有内容时整节删掉 —— 留着只是排版噪声，`zk_lint` 会一直报。
+正文没有任何 `##` 小节时不删壳（纯文本会落在最后一个槽下面，删壳等于删掉唯一的结构）。
+结果在 `mergedSlots` / `droppedSlots` / `sections` 里如实返回；合并幂等（再跑一次不改文件）。
+`emptyTemplateSections` 是合并之后的漏网告警：判定要求「槽空着」且「另有一个有内容的 `##` 小节」，
+所以新建的空笔记、只含代码块的小节、`## Summary` / `## Links` 都不会误报；`zk_lint` 的 `emptySections` 复查存量。
+`id` / `sections` 也在 `zk_new` 的返回里：PTC 下要写 `[[id]]` 或核对落盘形状，不必再 `read` 一遍。
 `tagWarning`：标题或正文含 CJK、而最终标签为空（入参 / 默认标签 / 正文 hashtag 都没有）时给一句提示 ——
 写路径是唯一便宜的修复点；一周后才在 `zk_dream` 里被「无标签」拒绝时，那篇已经进不了晋升候选，只能靠全文检索找回来。
 代价不在搜索：中文查询已并上子串匹配，正文照样搜得到；问题在标签是唯一能确定性筛选的维度（`zk_query -t`、
@@ -134,10 +137,11 @@ layered 的 `entry.md` / `source.md` 天生带 `tags: []` —— 以前工具无
 也让「这条记忆是谁改的」失去审计线索；子目录里的同名文件是普通笔记，照常可写。
 同一道守卫也覆盖 `zk_new`（不能新建根目录 meta）、`zk_link`（meta 不能作为来源或目标）与 `zk_supersede`（不能废弃 meta，否则会把它搬进 archive/）。
 双链目标只认**真的存在**的那一篇：含 `/` 或带后缀的按磁盘路径找（再补一次 `.md`，wiki 链写的是不带后缀的 stem），
-其余按归一化后的标题 / 文件名整串相等匹配；对不上就报「找不到要链接的笔记」，**不退回全文检索**。
+其余按归一化后的标题 / 文件名整串相等匹配；对不上返回 `ok: false` + `code: "not-found"`（**不退回全文检索**），
+传 `strict: true` 才抛错。默认软失败是为了让 PTC 里的链接循环一条条跑完：一次 `ToolCallError` 会 reject 整个程序。
 旧实现会退回检索取 top1：一次真机事故里，指向 `notes/concepts/转发等于转嫁理解成本`（当时还没建）的链接
 被静默链到 `1017提升空间`，`linkNotes` 还报成功，只有 `zk_lint` 能看见那条错边。
-`zk_new` / `zk_batch` 的链接失败仍只降级成告警，笔记照建。
+`zk_new` 的链接失败仍只降级成告警，笔记照建；逐条结果在 `linkResults`（`{target, ok, code?, message?}`），PTC 里按 `code` 分流，不用解析警告文案。
 `raw/` 是只读目录：`zk_new` / `zk_append` / `zk_link` / `zk_supersede` / `zk_rename` 的写入入口都走 `assertWritablePath`，
 往里写会直接报错 —— 它被排除出索引，写进去的笔记不会报错、只是永远搜不到，那比失败更难查。
 `archive/` 同理只放 `zk_supersede` 搬进去的旧结论：`zk_new` 建在 `archive/`（或它的子目录）下会直接报错，
@@ -178,65 +182,22 @@ YAML 独有的转义（`\N`、`\_`）不是合法 JSON，退回「去掉引号�
 `⚠️ 疑似已有：标题（path，0.72）`。阈值与 `zk_lint` 的 `similarTitles` 是同一份实现（`lib/similar.ts`），
 两边分数逐条一致；**只提示、不阻断、不自动 `zk_link`、不改标题** —— 误报会挡住正常写作，合并与否仍由 agent 判断。
 精确同名仍走上面的硬查重（`similar` 里不会重复报），不同目录不比，归档不参与。
-**批量写（`zk_batch`）.** 什么时候值得用（实测见下表）：1–3 条直接 `zk_new`；≥5 条，或想在任何写入前拿到整批
-判定（模板空槽 / 标签大小写 / 同标题）时用 `zk_batch`；库 ≥5k 篇时 batch 还额外省掉 `(N-2)` 次全库扫描。
-它**没有**省下每条 `zk new` 自己的开销 —— 那部分两条路径一样。10 条 `new`（正文 ~2k 字）实测：
-
-| 库 | 一次全库扫描 | 循环 `zk_new` ×10 | `zk_batch`（预演 + 落盘） |
-|---|---|---|---|
-| 200 篇 | 96 ms | 3.9 s | 3.2 s |
-| 1k 篇 | 286 ms | 6.7 s | 4.4 s |
-| 10k 篇 | 2.5 s | 34.7 s | 14.1 s |
-
-`zk_new` 每条值一次全库扫描（`createNote` 的 dedup 快照）加一个 `zk new` 子进程，445 篇的库扫一遍是毫秒级。
-`zk_batch` 把 `ops` 收成一个数组，全批共用一次 `scanNotes`（含归档）—— `createNote` 的 `scan` 参数直接返回那份快照，
-一条扫描喂 N 条新建。`append` / `link` / `daily` 复用现有写路径（`appendToNote` / `linkNotes` / `appendDaily`），
-它们本来就 `markIndexDirty`，不额外起索引。
-
-需先初始化笔记本（设置页或 `zk-kit init`）。默认 `dry_run: true`：不写笔记、不创建或补齐笔记本配置和模板；
-扫描时 zk 仍可刷新索引。逐条返回 `ready` / `unverified` / `blocked` / `skipped`；遇到检查异常也可返回 `failed`。
-预演会追踪前序新建的确定路径，用于后续追加、加链与撞名判断；标题式链接和依赖未知路径的操作标为 `unverified`，执行时才核实。
-
-落盘必须显式传 `dry_run: false` 和预演返回的 `stamp`（作为 `expect_stamp`），并给出要写的操作：
-`ops` 原样再发一遍，或直接给预演返回的 `opsRef`（二选一）。
-戳绑定笔记本、写入配置、操作及扫描快照（路径、标题、ID、修改时间、标签）；不匹配整批拒绝，需重新预演。
-限额截断或扫描发现笔记解析异常时不发戳、不写笔记。校验不是文件锁：校验后仍可能有并发写入。
-
-`opsRef`（响应字段；落盘时作为参数 `ops_ref` 传回）是**载荷句柄，不是计划缓存**：预演把这次收到的 `ops` 写成
-`$TMPDIR/dsh-zk-kit/plans/<笔记本哈希>/<时间戳>.json`（0700 目录、0600 文件）并返回绝对路径；
-落盘时读回来重新算戳，文件被改过就整批拒绝，用完即删，残留按 24 小时 / 每库 20 份清理。
-它存在的理由只有一个：PTC 的 `run_code` 每轮是新进程，`const ops` 不跨轮存活 ——
-真机事故里模型只能在新进程里重打 5 条正文（还写丢了模板小节）。
-只接受预演亲手发出的路径（目录外的 ref 一律拒绝，否则等于允许把任意本地文件内容写进笔记）；
-文件被清理时报「计划文件不在了」并要求重新预演，不猜。写不进 tmp（只读 / 磁盘满）时预演照常返回、只是没有 `opsRef`。
-
-写前硬拒（`blocked`，不落盘）：
-- 正文会让模板的内容槽空着。先按新笔记的目录（或显式 `group`）找到它实际会用的模板，把正文插进 `{{content}}`，
-  再用 `emptyTemplateSlots` 判 —— 判据就是 `lib/sections.ts` 那一份，不另写启发式。
-  所以「正文第一行是 `## 标题`」会拦，「正文以 `## Summary` 开头、后面又起 `## 证据`」也会拦
-  （后者只盯第一行会漏：模板的 Key claims / Quotes 同样空着）。模板读不到时退回只看第一行。
-- 标签与库里已有标签**只差大小写**（`similarTags` 的 `kind: 'case'`）—— 无歧义，直接给出已有写法。
-- 库里已有同标题（flat 全库 / layered 同目录，口径抄 `createNote` 的 `dupCheck`）、`name` 撞了已有文件名。
-  对预演时可确定的冲突，预演就报，不等落盘才失败。
-- 本批内已经出现过同标题 —— 只跳这一条（`skipped`），其余照建。
-
-只警告不拦：标签互为包含或字符相近（`kind: 'similar'`，`#AI记忆` ⊃ `#记忆` 可能是两件事）。
-与 `zk_new` 的 `tagHints` 同一口径 —— 新标签本身是正常写作，判据不够硬的近义不该硬拒。
-
-落盘语义：每条单独报 `items[i]`，一条失败不影响其他条；新建后的 `links` 失败降级成 `warnings`（同 `zk_new`）；
-建完再用 `emptyTemplateSections` 后置复核一次，闸门漏掉的形状会在 warnings 里显形（提醒把判据补进 `lib/batch-gate.ts`）。
-
-**不做**：`rename` / `supersede` 不进批（两段式确认 + 重写入链，批量里出错半径太大）；不做断点续跑
-（10–20 条这个尺度重跑一次 `dry_run` 就看到全部结论）；不做跨调用缓存（判定结论缓存只会静默过期）。
-**已知代价**：带 `name` 的新建在 `createNote` 里各触发一次 `refreshIndexQuietly`（`zk-kit-core` 的既有行为）；
-让它整批只刷一次需要给 core 加参数，属于单独一轮。
-
 **读取交给宿主。** 不提供 `zk_read`：DSH 原生 `read` 已经处理行号、分页、沙箱与 read-before-write。
 `zk_search` / `zk_query` 的每条笔记、`zk_new` / `zk_daily` 的返回都带 `absPath`（相对笔记本的 `path` 仍在，
 双链与 `zk_*` 参数用得上），模型直接把 `absPath` 传给 `read`；根目录 meta 文件（`MEMORY.md` / `USER.md`）
 同理，注入截断时留下的目录就是让 agent 用 `read` 取回原文。前提是宿主提供了 `read` 工具
 （默认 web profile 有；精简 / headless 宿主没挂 `read` 时，读取路径不存在 —— 这是有意的取舍，
 不为了兼容它再维护第二套读文件工具）。
+
+**程序化调用（PTC / `run_code`）.** 宿主用 PTC 执行器时，模型不直接调工具：它写一段程序，工具是
+`await tools.zk_new({...})` 这样的 typed stub。两条事实决定所有工具的形状：
+- **每轮是新进程**：上一轮的 `const` 不跨轮存活，任何「预演返回句柄 → 下一轮落盘」的两段式都会在真机上断掉
+  （`zk_batch` 因此删除）；写操作要做成一轮内能跑完的普通循环。
+- **只有打印 / 返回的东西进对话**：工具结果在程序里是结构化值，`render` 只服务人看的对话与 UI。
+  所以判定逻辑要靠值（`ok` / `code` / `sections` / `id` / `emptyTemplateSections`），不能靠中文文案。
+- **每步的 SDK 都进系统提示**：工具描述 + 入参 + 出参类型都算 token（`read` 约 13.5k 字符、`write` 约 19.9k、
+  `read_write` 约 22.2k、`all` 约 45.9k）。档位按任务选，别默认开 `all`；`test/zk.test.ts` 有一条各档上限的回归。
+- **失败要能继续**：`zk_new` 的 `on_conflict: "skip"` 与 `zk_link` 的默认软失败让循环不中断；要「失败即停」传 `strict: true`。
 
 **为什么删 `zk_read`、却留着 `zk_append`.** 读文件是宿主的事；追加不是：原生 `edit` 没有 append，而且要求
 先整篇 `read`、`old_string` 唯一匹配 —— 追加一行会变成「读全篇 + 找锚点」。`zk_append` 保留一次调用完成

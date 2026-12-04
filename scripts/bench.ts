@@ -22,7 +22,9 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { execStats } from '../src/lib/exec.ts'
 import { parseFrontmatter } from '../src/lib/frontmatter.ts'
-import { backlinksOf, graphEdges, notebookStats, outlinksOf, scanNotes, searchNotesDetailed, walkFrom, zk, resolveZk } from '../src/lib/zk.ts'
+import { backlinksOf, createNote, graphEdges, notebookStats, outlinksOf, scanNotes, searchNotesDetailed, walkFrom, zk, resolveZk } from '../src/lib/zk.ts'
+import { normalizeConfig } from '../src/config/store.ts'
+import { ensureNotebook } from '../src/lib/notebook.ts'
 import { buildMemoryPayload } from '../src/lib/memory.ts'
 import { lintNotebook } from '../src/lib/lint.ts'
 import { dreamNotebook } from '../src/lib/dream.ts'
@@ -359,6 +361,25 @@ const CASES: Case[] = [
     run: ({ cfg }) => {
       const p = buildMemoryPayload(cfg)
       return { count: p.words }
+    },
+  },
+  {
+    id: 'write.loop10',
+    tool: 'zk_new ×10',
+    what: 'PTC 循环写：10 篇 new（每篇一次全库扫描 + 一个 zk new 子进程），临时库用完即删',
+    timeoutMs: 180_000,
+    run: async ({ cfg }) => {
+      const dir = fs.mkdtempSync(path.join(ROOT, '.tmp', 'loop-'))
+      try {
+        const local = normalizeConfig({ notebook: dir, structure: 'flat', zkPath: cfg.zkPath, notesDir: 'notes' })
+        await ensureNotebook(local)
+        for (let i = 0; i < 10; i++) {
+          await createNote(local, { title: '循环写 ' + i, name: 'loop-' + i, content: '正文'.repeat(200) })
+        }
+        return { count: 10 }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
     },
   },
   {

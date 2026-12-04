@@ -1,12 +1,13 @@
 /**
- * zk 工具（feature 的公共入口）：18 个内置工具 + `[alias]` 别名工具，经 lib/zk.ts。
+ * zk 工具（feature 的公共入口）：17 个内置工具 + `[alias]` 别名工具，经 lib/zk.ts。
  * zk_memory_report 只在需要解析非路径来源时才做一次有上限的扫描；直接路径 0 个子进程。
  *
  * 设计要点：
- *   · 多数笔记工具先 ensureNotebook；zk_batch 要求已初始化，以免预演或拒绝确认时创建、补齐笔记本；
+ *   · 多数笔记工具先 ensureNotebook；
  *   · 参数在 execute 里手动校验（DSH 对裸注册的工具不做输入校验）；
  *   · output.schema 只用 DSH 支持的子集（type/properties/required/items/enum + 注释）；
- *   · render 是纯函数：模型看到人话，程序拿到结构化值；
+ *   · render 是纯函数：给对话 / UI 的人话；PTC 下模型只看到程序打印或返回的结构化值 ——
+ *     判定信息必须放在 value 里（ok / code / sections / id），不能只写在 render 文案里；
  *   · 别名工具在注册时按 `.zk/config.toml` 的 `[alias]` 追加，执行交给 `zk <别名>`（插件不拼 shell）。
  */
 import fs from 'node:fs'
@@ -19,16 +20,11 @@ import { disposeRegistrations, registerSkillSurface } from './skill-surface.ts'
 import { defaultNotebook, expandHome, processWorkspace, resolveInWorkspace } from '../../config/paths.ts'
 import { S, validateArgs } from '../../lib/tool.ts'
 import type { SchemaNode } from '../../lib/tool.ts'
-import {
-  batchName, existingNameClash, existingTitleDup, leadingHeadingBlock,
-  snapshotStamp, tagGate, tagInventory, templateSlotBlock, titleKey,
-} from '../../lib/batch-gate.ts'
-import { deletePlan, readPlan, writePlan } from '../../lib/batch-plan.ts'
 import { NOTE_KINDS, NOTE_TYPE_VALUES, ensureNotebook, newNoteDir } from '../../lib/notebook.ts'
 import {
   searchNotesDetailed, createNote, appendToNote, ensureDailyNote, appendDaily,
   linkNotes, taglessCjkWarning, notebookStats, supersedeNote, renameNote, hasNotebook, isUnderDir,
-  absPathOf, relPathOf, localDate as dateOnly, parseErrorWarnings, runAlias, hasCjk, walkFrom, scanNotes, ZkError,
+  localDate as dateOnly, parseErrorWarnings, runAlias, hasCjk, walkFrom, scanNotes, ZkError,
 } from '../../lib/zk.ts'
 import type { NoteRecord, SupersedeResult, RenameResult, WalkDirection } from '../../lib/zk.ts'
 import { configuredAliases, readAliases } from '../../lib/alias.ts'
@@ -46,7 +42,7 @@ import { bumpRecall } from '../../lib/recall-signal.ts'
 import { wikiIndex } from '../../lib/wikilink.ts'
 import { writeMemory } from '../../lib/memory-write.ts'
 import type { MemoryWriteAction, MemoryWriteResult, MemoryWriteTarget } from '../../lib/memory-write.ts'
-import { isMetaPath, META_NAMES } from '../../lib/meta.ts'
+import { META_NAMES } from '../../lib/meta.ts'
 import type { MemoryPayload } from '../../lib/memory.ts'
 import { formatLintExtras, formatMemoryLinks, formatOneWay, lintNotebook } from '../../lib/lint.ts'
 import type { LintResult } from '../../lib/lint.ts'
@@ -56,6 +52,13 @@ import { memoryReport } from '../../lib/memory-report.ts'
 import type { BandFilter, MemoryReport, MemoryBand } from '../../lib/memory-report.ts'
 
 const text = (value: string): ContentBlockLike[] => [{ type: 'text', text: value }]
+
+/** 错误 → 一行可读文案：ZkError 的 hint 是「照着做」的建议，别丢 */
+const errorText = (err: unknown): string => {
+  if (!(err instanceof Error)) return String(err)
+  const hint = (err as { hint?: unknown }).hint
+  return typeof hint === 'string' && hint ? `${err.message}（${hint}）` : err.message
+}
 
 /** zk_memory_report 的 band 标签：never 只表示「没观测到命中」，不是「从未读过」 */
 const BAND_LABEL: Record<MemoryBand, string> = { hot: '热', warm: '温', cold: '冷', never: '未观测到命中' }
@@ -541,19 +544,6 @@ interface ToolRunEnv {
 
 /** 从宿主上下文取工作区：由 app 注入（会话 cwd → 进程工作区兜底），测试可替换 */
 export type WorkspaceOf = (exec: ToolRunContextLike | undefined) => string
-
-/** `zk_batch` 的单条结果：ready = 预演通过但还没落盘 */
-type BatchStatus = 'ready' | 'unverified' | 'blocked' | 'skipped' | 'ok' | 'failed'
-
-interface BatchItem {
-  index: number
-  op: string
-  status: BatchStatus
-  /** 落点（相对路径）；预演的 new 没有确定文件名时是空串 */
-  path: string
-  message: string
-  warnings: string[]
-}
 
 interface ToolSpec {
   name: string
@@ -1161,7 +1151,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
     t({
       name: 'zk_new',
       description:
-        '新建一篇笔记（zk 生成文件名、套模板、写索引）。写前先 zk_search 查重，标题重复会直接报错。' +
+        '新建一篇笔记（zk 生成文件名、套模板、写索引）。写前先 zk_search 查重；标题重复默认报错，循环写传 on_conflict: "skip" 则把已有那篇返回（created: false）。' +
         'layered 不给 dir 就按 type 落到 notes/sources 之类；两者都没有、或 dir 不在任何 group 里都会报错，不会默默建到 notes/ 根。' +
         '中文标题默认生成很长的拼音文件名；要短文件名传 name（8–14 字中文短语 / 英文小写短横线名），只换文件名、不动标题正文。' +
         'tags 写成 #hashtag；links 里的目标追加成 wiki 双链。' +
@@ -1172,7 +1162,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
         properties: {
           title: S.str('笔记标题（会成为一级标题）'),
           name: S.str('文件名（不含扩展名，也不要带目录）；不给就由 zk 按标题生成。中文标题建议给一个短名，否则是长拼音'),
-          body: S.str('正文 Markdown（可空）。会插在模板的 {{content}} 位置（layered 下在 ## Content 之下、## Links 之前）：不要自己再写 ## Content / ## Summary 这类模板小节，会多出重复标题'),
+          body: S.str('正文 Markdown（可空）。会插在模板的 {{content}} 位置；正文自己写了 ## Summary / ## Content / ## Key claims / ## Quotes / ## Links 时，建完会把它们并进模板对应的槽（重复标题不会留下）'),
           summary: S.str('一句话摘要（填进模板的 ## Summary；正文里已经写了这一节就不动）'),
           tags: S.arr('标签（不写 #）。与设置里的默认标签合并；模板有 frontmatter tags 格就写那一格（layered），没有才追加正文 hashtag 行；与库里已有标签近义时在 tagHints 里提示', S.str('标签名')),
           dir: S.str('放到哪个子目录（相对笔记本）。flat 默认 notesDir；layered 必须落在某个 group（notes/sources 等，子目录也行），不给就按 type 落位；两者都没有、或不在 group 里都会报错'),
@@ -1180,6 +1170,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
           authority: S.enum('可信度（写进 frontmatter，给未来的自己判断该不该引用）', ['official', 'expert', 'informal']),
           group: S.str('zk 的 group 名（一般不用给：目录会自动匹配 group）'),
           links: S.arr('要链接到的笔记（相对路径或标题，必须已存在；找不到只告警，不会链到别的笔记）', S.str('目标笔记')),
+          on_conflict: S.enum('标题 / 文件名撞上已有笔记时：error（默认）抛错，skip 不建、把已有那篇当结果返回（循环写不用 try/catch）', ['error', 'skip']),
         },
         required: ['title'],
         additionalProperties: false,
@@ -1190,8 +1181,23 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
           path: { type: 'string' },
           absPath: { type: 'string' },
           title: { type: 'string' },
+          created: { type: 'boolean' },
+          id: { type: 'string' },
+          sections: { type: 'array', items: { type: 'string' } },
+          merged: { type: 'array', items: { type: 'string' } },
+          dropped: { type: 'array', items: { type: 'string' } },
           tags: { type: 'array', items: { type: 'string' } },
           links: { type: 'array', items: { type: 'string' } },
+          linkResults: {
+            type: 'array',
+            items: objSchema({
+              target: { type: 'string' },
+              ok: { type: 'boolean' },
+              link: { type: 'string' },
+              code: { type: 'string' },
+              message: { type: 'string' },
+            }, ['target', 'ok']),
+          },
           summaryApplied: { type: 'boolean' },
           summaryWarning: { type: 'string' },
           emptyTemplateSections: { type: 'array', items: { type: 'string' } },
@@ -1222,7 +1228,8 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
             }, ['title', 'path', 'score']),
           },
           warnings: { type: 'array', items: { type: 'string' } },
-        }, ['notebook', 'path', 'absPath', 'title', 'tags', 'links', 'summaryApplied', 'archived', 'warnings']),
+        }, ['notebook', 'path', 'absPath', 'title', 'created', 'id', 'sections', 'merged', 'dropped',
+          'tags', 'links', 'linkResults', 'summaryApplied', 'archived', 'warnings']),
       },
       async run(args, env) {
         const cfg = configFor(env.workspace, env.sessionId)
@@ -1245,16 +1252,24 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
           type,
           authority: args.authority ? String(args.authority) : undefined,
           tags,
+          onConflict: args.on_conflict === 'skip' ? 'skip' : 'error',
         }, env.signal)
         const links: string[] = []
         const warnings: string[] = []
-        for (const target of Array.isArray(args.links) ? args.links.map(String) : []) {
+        const linkResults: Array<{ target: string; ok: boolean; link?: string; code?: string; message?: string }> = []
+        // 撞名 skip 时笔记已经存在：不重复建，也不顺手加链（调用方要链就单独 zk_link）
+        for (const target of created.created && Array.isArray(args.links) ? args.links.map(String) : []) {
           try {
             const r = await linkNotes(cfg, created.path, target, env.signal)
             links.push(r.link)
+            linkResults.push({ target, ok: true, link: r.link })
           } catch (err) {
-            // 笔记已经建好了：链接失败只降级成告警，不把整次写入判失败
-            warnings.push(`${target}：${err instanceof Error ? err.message : String(err)}`)
+            // 笔记已经建好了：链接失败只降级成告警，不把整次写入判失败；
+            // 结构化结果让 PTC 里的循环能按 code 分流，不用解析中文文案。
+            const code = err instanceof ZkError ? err.code ?? 'link-failed' : 'link-failed'
+            const message = errorText(err)
+            warnings.push(`${target}：${message}`)
+            linkResults.push({ target, ok: false, code, message })
           }
         }
         // 中文没标签：写路径是唯一便宜的修复点。只提示，不阻断。
@@ -1265,7 +1280,10 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
         // 没有告警就不要写 summaryWarning: undefined —— 宿主按无损 JSON 快照校验输出，
         // 值为 undefined 的字段会让整次调用报 INVALID_TOOL_OUTPUT（文件其实已经建好）。
         return {
-          notebook: cfg.notebook, path: created.path, absPath: created.absPath, title: created.title, tags, links,
+          notebook: cfg.notebook, path: created.path, absPath: created.absPath, title: created.title,
+          created: created.created, id: created.id, sections: created.sections,
+          merged: created.mergedSlots, dropped: created.droppedSlots,
+          tags, links, linkResults,
           summaryApplied: created.summaryApplied, archived, warnings,
           ...(created.similar.length ? { similar: created.similar } : {}),
           ...(created.summaryWarning ? { summaryWarning: created.summaryWarning } : {}),
@@ -1276,7 +1294,10 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
       },
       render(_args, value) {
         const v = value as {
-          notebook: string; path: string; absPath: string; title: string; tags: string[]; links: string[]
+          notebook: string; path: string; absPath: string; title: string; created: boolean; id: string
+          sections: string[]; merged: string[]; dropped: string[]
+          tags: string[]; links: string[]
+          linkResults: Array<{ target: string; ok: boolean; link?: string; code?: string; message?: string }>
           summaryApplied: boolean; summaryWarning?: string; tagWarning?: string
           emptyTemplateSections?: string[]
           tagHints?: Array<{ input: string; tag: string; count: number; kind: 'case' | 'similar' }>
@@ -1284,9 +1305,11 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
           similar?: Array<{ title: string; path: string; score: number }>
           warnings: string[]
         }
-        const lines = [`已记下「${v.title}」→ ${v.absPath || v.path}`]
-        if (v.tags.length) lines.push('标签：' + v.tags.map((t) => '#' + t).join(' '))
-        if (v.links.length) lines.push('双链：' + v.links.join(' '))
+        const lines = [v.created
+          ? `已记下「${v.title}」→ ${v.absPath || v.path}`
+          : `已存在，没新建「${v.title}」→ ${v.absPath || v.path}`]
+        if (v.created && v.tags.length) lines.push('标签：' + v.tags.map((t) => '#' + t).join(' '))
+        if (v.created && v.links.length) lines.push('双链：' + v.links.join(' '))
         if (v.summaryWarning) lines.push('⚠️ ' + v.summaryWarning)
         if (v.emptyTemplateSections?.length) {
           lines.push('⚠️ 模板小节空着：' + v.emptyTemplateSections.join('、') +
@@ -1308,359 +1331,6 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
         }
         if (v.warnings.length) lines.push('⚠️ 链接没建成：' + v.warnings.join('；'))
         lines.push('笔记本：' + v.notebook)
-        return text(lines.join('\n'))
-      },
-    }),
-
-    t({
-      name: 'zk_batch',
-      description:
-        '一次写入多条：新建笔记 / 追加内容 / 建双链 / 记日记，按 ops 顺序逐条执行，全批只做一遍全库扫描。' +
-        '需要已初始化的笔记本。默认 dry_run: true，不改笔记：逐条给 ready / unverified / blocked / skipped 与原因。' +
-        '确认后传 dry_run: false、预演的 expect_stamp，以及预演返回的 ops_ref（不用重发整包 ops；原样再发 ops 也行，二选一）。不匹配就整批拒绝。' +
-        '写前硬拒（不落盘）：正文会让模板内容槽空着（按真实模板渲染后判，不只是看第一行）、标签与库里已有标签只差大小写、库或批内已有同标题。' +
-        '只警告不拦：标签互为包含或字符相近（#AI记忆 与 #记忆 可能是两件事）。' +
-        '批内同标题只跳那一条、其余照建；每条结果都在 items[i] 里单报，一条失败不影响其他条。单批建议不超过 30 条。',
-      parameters: {
-        type: 'object',
-        properties: {
-          dry_run: S.bool('true（默认）= 只出计划不改文件；false = 真的执行'),
-          expect_stamp: S.str('dry_run: false 时必填；同一批 ops 的预演 stamp'),
-          ops: S.arr('要执行的操作，按顺序逐条执行。op 决定用哪些字段，其余字段留空即可', S.obj('一条操作', {
-            op: S.enum('操作类型：new 新建 / append 追加 / link 建双链 / daily 记日记', ['new', 'append', 'link', 'daily']),
-            title: S.str('new：笔记标题（会成为一级标题）'),
-            name: S.str('new：文件名（不含扩展名，也不要带目录）；中文标题建议给，否则是长拼音'),
-            body: S.str('new：正文 Markdown。别让模板的内容槽空着自己另起小节：第一行不是 ## 标题也不一定安全（预演按真实模板渲染后判，空槽就拦）'),
-            summary: S.str('new：一句话摘要（填进模板的 ## Summary）'),
-            tags: S.arr('new：标签（不写 #）。与设置里的默认标签合并', S.str('标签名')),
-            type: S.enum('new：笔记类型（写进 frontmatter；layered 下不给 dir 时也决定目录）', NOTE_KINDS),
-            dir: S.str('new：放到哪个子目录（相对笔记本）；不给就按 type / notesDir 落位'),
-            authority: S.enum('new：可信度（写进 frontmatter）', ['official', 'expert', 'informal']),
-            group: S.str('new：zk 的 group 名（一般不用给）'),
-            links: S.arr('new：要链接到的笔记（相对路径或标题）', S.str('目标笔记')),
-            path: S.str('append：笔记的相对路径'),
-            text: S.str('append：要追加的 Markdown 内容'),
-            heading: S.str('append：可选，先写一个二级标题'),
-            from: S.str('link：来源笔记的相对路径'),
-            to: S.str('link：目标笔记（相对路径或标题，必须已存在；找不到这一条失败，不会链到别的笔记）'),
-            date: S.str('daily：哪天（today / yesterday / 2026-01-01），默认今天'),
-            entry: S.str('daily：要追加的一段记录；不给就只确保日记存在'),
-          }, ['op'])),
-          ops_ref: S.str('落盘时可选：用预演响应里的 opsRef 代替重发整包 ops（只接受预演返回的那条路径）'),
-        },
-        required: [],
-        additionalProperties: false,
-      },
-      output: {
-        schema: objSchema({
-          dryRun: { type: 'boolean' },
-          stamp: { type: 'string' },
-          opsRef: { type: 'string' },
-          counts: objSchema({
-            total: { type: 'number' },
-            ready: { type: 'number' },
-            unverified: { type: 'number' },
-            blocked: { type: 'number' },
-            skipped: { type: 'number' },
-            ok: { type: 'number' },
-            failed: { type: 'number' },
-          }, ['total', 'ready', 'unverified', 'blocked', 'skipped', 'ok', 'failed']),
-          items: {
-            type: 'array',
-            items: objSchema({
-              index: { type: 'number' },
-              op: { type: 'string' },
-              status: { type: 'string', enum: ['ready', 'unverified', 'blocked', 'skipped', 'ok', 'failed'] },
-              path: { type: 'string' },
-              message: { type: 'string' },
-              warnings: { type: 'array', items: { type: 'string' } },
-            }, ['index', 'op', 'status', 'path', 'message', 'warnings']),
-          },
-        }, ['dryRun', 'stamp', 'counts', 'items']),
-      },
-      async run(args, env) {
-        const cfg = configFor(env.workspace, env.sessionId)
-        const dryRun = args.dry_run !== false
-        const given = Array.isArray(args.ops) ? (args.ops as Array<Record<string, unknown>>) : []
-        const ref = typeof args.ops_ref === 'string' ? args.ops_ref.trim() : ''
-        const expect = typeof args.expect_stamp === 'string' ? args.expect_stamp.trim() : ''
-        if (given.length && ref) {
-          throw new ZkError('ops 与 ops_ref 只能给一个', '落盘用预演返回的 opsRef 就够了；两个都给会不知道以哪份为准')
-        }
-        if (!given.length && !ref) {
-          // 真机事故：模型想探「戳能不能单独复用」，发了 ops: [] 只带意图；
-          // 旧提示只推单条工具，于是它放弃批量、改在 run_code 里循环 zk_new。
-          throw new ZkError('ops 不能为空', expect
-            ? '戳不能单独复用（不做跨调用缓存）：落盘给 opsRef（预演返回的），或把预演时的 ops 原样再发一遍'
-            : '批量要带 ops；落盘给预演返回的 opsRef，或把同一组 ops 原样再发一遍（单条写入用 zk_new / zk_append / zk_link）')
-        }
-        if (!dryRun && !expect) throw new ZkError('落盘必须提供 expect_stamp', '先用同一组 ops 预演')
-        if (!hasNotebook(cfg)) throw new ZkError('请先初始化笔记本', '在设置页初始化，或运行 zk-kit init')
-        // opsRef 只是一份载荷句柄：读回来照样过 stamp 校验，文件被改过就整批拒绝
-        const ops = ref ? readPlan(cfg.notebook, ref) : given
-        // 不调用 ensureNotebook：它会补目录、模板和配置，导致预演或拒绝时也修改笔记本。
-        const notebookConfig = fs.readFileSync(path.join(cfg.notebook, '.zk', 'config.toml'), 'utf8')
-        const warnings: string[] = []
-        const { notes, completeness } = await scanNotes(cfg, { includeArchived: true, warnings }, env.signal)
-        if (completeness !== 'complete' || parseErrorWarnings(cfg, warnings).length) {
-          throw new ZkError('笔记扫描不完整，不能确认批量写入', '检查索引或改用单条工具')
-        }
-        const stamp = snapshotStamp(cfg, notebookConfig, notes, ops)
-        if (!dryRun && expect !== stamp) {
-          throw new ZkError('库或操作在预演之后变过', '用准备落盘的同一组 ops 重跑 dry_run')
-        }
-
-        // 批内自撞也算前提：同一批里重复的标题 / 标签不该靠库里那份快照才发现
-        const seenTitles = new Map<string, number>()
-        const batchTags = new Map<string, number>()
-        const plannedNames = new Map<string, string>() // 绝对 basename（不含后缀）→ 可确定的相对路径
-        const plannedPaths = new Set<string>()
-        let hasUnknownPath = false
-        // 配置自定义了后缀时，仅预留 basename，不猜最终路径。
-        const defaultExtension = !/^\s*extension\s*=/m.test(notebookConfig)
-        const isPlannedOrOnDisk = (abs: string): boolean => plannedPaths.has(abs) || fs.statSync(abs, { throwIfNoEntry: false })?.isFile() === true
-        const sourcePath = (target: string): string => {
-          const abs = absPathOf(cfg, target)
-          const rel = relPathOf(cfg, abs)
-          if (isMetaPath(rel) || rel === 'raw' || rel.startsWith('raw/')) throw new ZkError(`不能写入：${target}`)
-          return abs
-        }
-        // createNote 的 scan 参数：所有 new 共用同一份快照，不再一条一次 `zk list`
-        const reuseScan = async (): Promise<NoteRecord[]> => notes
-        const items: BatchItem[] = []
-        const record = (index: number, op: string, status: BatchStatus, file: string, message: string, warnings: string[] = []): void => {
-          items.push({ index, op, status, path: file, message, warnings })
-        }
-
-        for (let index = 0; index < ops.length; index++) {
-          env.signal?.throwIfAborted()
-          const op = ops[index] ?? {}
-          const kind = String(op.op ?? '')
-          try {
-            if (kind === 'new') {
-              const title = op.title === undefined ? '' : String(op.title).trim()
-              if (!title) {
-                record(index, kind, 'blocked', '', 'new 缺 title：新建笔记必须给标题')
-                continue
-              }
-              const type = op.type === undefined ? undefined : String(op.type)
-              const dir = newNoteDir(cfg, { dir: op.dir === undefined ? undefined : String(op.dir), type })
-              const name = op.name === undefined ? undefined : String(op.name)
-              const dirAbs = sourcePath(dir)
-              const basename = name === undefined ? '' : batchName(name)
-              const nameKey = basename ? path.join(dirAbs, basename) : ''
-              const candidate = nameKey ? relPathOf(cfg, `${nameKey}.md`) : ''
-              if (candidate) sourcePath(candidate)
-              const tags = [...new Set([
-                ...(cfg.defaultTags ?? []),
-                ...(Array.isArray(op.tags) ? op.tags.map(String) : []),
-              ].map((tag) => tag.trim().replace(/^#+/, '')).filter(Boolean))]
-
-              // 闸门 1：正文会让模板内容槽空着（判据见 lib/sections.ts 头注释）
-              // 先用真实模板渲染整篇再判（`## Summary` 开头 + 后面另起小节也算）；模板读不到时退回只看第一行
-              const bodyText = op.body === undefined ? '' : String(op.body)
-              const bodyBlock = templateSlotBlock(cfg, notebookConfig, dir, bodyText,
-                op.group === undefined ? undefined : String(op.group)) || leadingHeadingBlock(bodyText)
-              if (bodyBlock) {
-                record(index, kind, 'blocked', '', bodyBlock)
-                continue
-              }
-              // 闸门 2：标签只差大小写无歧义 → 硬拒；互为包含有歧义 → 只警告
-              const gate = tagGate(tags, tagInventory(cfg, notes, batchTags))
-              if (gate.blocked.length) {
-                record(index, kind, 'blocked', '', '标签与库里已有的写法只差大小写：' +
-                  gate.blocked.map((hit) => `#${hit.input} → 改成 #${hit.existing}（已有 ${hit.count} 篇）`).join('；'))
-                continue
-              }
-              const tagWarnings = gate.warnings.map((hit) =>
-                `标签近义（不拦）：#${hit.input} ≈ #${hit.existing}（${hit.count} 篇）—— 确认是不是同一个词`)
-              // 闸门 3：批内同标题 → 只跳这一条，其余照建
-              const key = titleKey(title)
-              const dupAt = seenTitles.get(key)
-              if (dupAt !== undefined) {
-                record(index, kind, 'skipped', '', `与本次第 ${dupAt + 1} 条同标题，跳过这一条`, tagWarnings)
-                continue
-              }
-              // 闸门 4：库里已有同标题 / 同名文件 —— 预演也要报，不能等落盘才失败
-              const dup = existingTitleDup(cfg, notes, title, dir)
-              if (dup) {
-                record(index, kind, 'blocked', dup.path, `同名笔记已存在：${dup.path}（要先读它，别重复写一遍）`, tagWarnings)
-                continue
-              }
-              const clash = basename ? (plannedNames.get(nameKey) || existingNameClash(cfg, dir, basename)) : ''
-              if (clash) {
-                record(index, kind, 'blocked', clash, `文件名已被占用：${clash}`, tagWarnings)
-                continue
-              }
-
-              const links = Array.isArray(op.links) ? op.links.map(String) : []
-              if (dryRun) {
-                const planned = candidate && defaultExtension ? candidate : ''
-                if (nameKey) plannedNames.set(nameKey, planned || relPathOf(cfg, nameKey))
-                if (planned) plannedPaths.add(absPathOf(cfg, planned))
-                else hasUnknownPath = true
-                seenTitles.set(key, index)
-                for (const tag of tags) batchTags.set(tag, (batchTags.get(tag) ?? 0) + 1)
-                record(index, kind, links.length ? 'unverified' : 'ready', planned,
-                  `将新建「${title}」→ ${planned || `${dir}/（文件名由 zk 决定）`}` +
-                  (links.length ? `；${links.length} 条双链目标待落盘时核对` : ''), tagWarnings)
-                continue
-              }
-              const created = await createNote(cfg, {
-                title,
-                name,
-                summary: op.summary === undefined ? undefined : String(op.summary),
-                content: op.body === undefined ? '' : String(op.body),
-                dir,
-                group: op.group === undefined ? undefined : String(op.group),
-                type,
-                authority: op.authority === undefined ? undefined : String(op.authority),
-                tags,
-              }, env.signal, reuseScan)
-              seenTitles.set(key, index)
-              for (const tag of tags) batchTags.set(tag, (batchTags.get(tag) ?? 0) + 1)
-              const warnings = [...tagWarnings]
-              const linked: string[] = []
-              for (const target of links) {
-                try {
-                  const r = await linkNotes(cfg, created.path, target, env.signal)
-                  linked.push(r.link)
-                } catch (err) {
-                  // 笔记已经建好了：链接失败只降级成告警，不把这一条判失败（同 zk_new）
-                  warnings.push(`${target}：${err instanceof Error ? err.message : String(err)}`)
-                }
-              }
-              // 后置复核：闸门说「不会空槽」时，让 sections.ts 自己再确认一次
-              if (created.emptyTemplateSections.length) {
-                warnings.push('⚠️ 模板小节仍空着：' + created.emptyTemplateSections.join('、') +
-                  '（写前闸门没拦住，把这个形状补进 lib/batch-gate.ts 的判据）')
-              }
-              if (created.archived.length) {
-                warnings.push('归档里有同名旧结论：' + created.archived.map((hit) => hit.path).join('、') +
-                  ' —— 先读它，别把同一个错误结论重新提出来')
-              }
-              record(index, kind, 'ok', created.path, `已新建 → ${created.path}` +
-                (linked.length ? `（双链 ${linked.join(' ')}）` : ''), warnings)
-            } else if (kind === 'append') {
-              const target = op.path === undefined ? '' : String(op.path).trim()
-              const body = op.text === undefined ? '' : String(op.text).trim()
-              if (!target || !body) {
-                record(index, kind, 'blocked', '', 'append 需要 path 与 text 两样都给')
-                continue
-              }
-              if (!isPlannedOrOnDisk(sourcePath(target))) {
-                const pending = dryRun && hasUnknownPath
-                record(index, kind, pending ? 'unverified' : 'blocked', target,
-                  pending ? `可能由前序操作创建，待落盘时核对：${target}` : `笔记不存在：${target}`)
-                continue
-              }
-              if (dryRun) {
-                record(index, kind, 'ready', target, `将追加 ${body.length} 字 → ${target}`)
-                continue
-              }
-              const r = appendToNote(cfg, target, body, {
-                heading: op.heading === undefined ? undefined : String(op.heading),
-              })
-              record(index, kind, 'ok', r.path, `已追加 ${r.appendedChars} 字 → ${r.path}（现在 ${r.bytes} 字节）`)
-            } else if (kind === 'link') {
-              const from = op.from === undefined ? '' : String(op.from).trim()
-              const to = op.to === undefined ? '' : String(op.to).trim()
-              if (!from || !to) {
-                record(index, kind, 'blocked', '', 'link 需要 from 与 to 两样都给')
-                continue
-              }
-              const fromAbs = sourcePath(from)
-              if (!isPlannedOrOnDisk(fromAbs)) {
-                const pending = dryRun && hasUnknownPath
-                record(index, kind, pending ? 'unverified' : 'blocked', from,
-                  pending ? `来源可能由前序操作创建，待落盘时核对：${from}` : `来源笔记不存在：${from}`)
-                continue
-              }
-              if (dryRun) {
-                const toAbs = to.includes('/') || /\.(md|markdown|org|txt)$/i.test(to) ? absPathOf(cfg, to) : ''
-                const known = toAbs && isPlannedOrOnDisk(toAbs)
-                if (known && (fromAbs === toAbs || isMetaPath(relPathOf(cfg, toAbs)))) {
-                  record(index, kind, 'blocked', from, `不能链接到自身或 meta 文件：${to}`)
-                } else {
-                  record(index, kind, known ? 'ready' : 'unverified', from, `将把 [[${to}]] 追加到 ${from}` +
-                    (known ? '' : '（目标待落盘时核对）'))
-                }
-                continue
-              }
-              const r = await linkNotes(cfg, from, to, env.signal)
-              record(index, kind, 'ok', r.from, r.added
-                ? `已加双链 ${r.link} → ${r.to}`
-                : `${r.from} 里已有 ${r.link}，没重复加`)
-            } else if (kind === 'daily') {
-              const entry = op.entry === undefined ? '' : String(op.entry).trim()
-              const date = op.date === undefined ? undefined : String(op.date)
-              if (dryRun) {
-                hasUnknownPath = true
-                record(index, kind, 'unverified', '', `将打开${date ? ` ${date} ` : '今天'}的日记` +
-                  (entry ? `并追加 ${entry.length} 字` : '') + '（最终路径由 zk 决定）')
-                continue
-              }
-              const daily = await ensureDailyNote(cfg, { date }, env.signal)
-              if (entry) appendDaily(cfg, daily.path, entry, new Date())
-              record(index, kind, 'ok', daily.path, `日记${daily.created ? '新建' : '已有'} → ${daily.path}` +
-                (entry ? '（已追加一段）' : ''))
-            } else {
-              record(index, kind, 'blocked', '', `不认识的 op：「${kind || '（空）'}」—— 只能是 new / append / link / daily`)
-            }
-          } catch (err) {
-            // 单条失败不拖垮整批：上下文类错误（ZkError）带 next 提示，原样交出去
-            record(index, kind, 'failed', '', err instanceof Error ? err.message : String(err))
-          }
-        }
-
-        let ok = 0
-        let failed = 0
-        let skipped = 0
-        let blocked = 0
-        let ready = 0
-        let unverified = 0
-        for (const item of items) {
-          if (item.status === 'ok') ok++
-          else if (item.status === 'failed') failed++
-          else if (item.status === 'skipped') skipped++
-          else if (item.status === 'blocked') blocked++
-          else if (item.status === 'unverified') unverified++
-          else ready++
-        }
-        // 预演成功就把这份 ops 存成可引用的句柄；写不进去（只读 tmp）时不给，退回重发 ops
-        const opsRef = dryRun ? writePlan(cfg.notebook, ops) : ''
-        if (!dryRun && ref) deletePlan(ref)
-        return {
-          dryRun, stamp, counts: { total: items.length, ok, failed, skipped, blocked, ready, unverified }, items,
-          ...(opsRef ? { opsRef } : {}),
-        }
-      },
-      render(_args, value) {
-        const v = value as {
-          dryRun: boolean
-          stamp: string
-          opsRef?: string
-          counts: { total: number; ready: number; unverified: number; blocked: number; skipped: number; ok: number; failed: number }
-          items: BatchItem[]
-        }
-        const lines = [v.dryRun
-          ? `计划 ${v.counts.total} 条：可执行 ${v.counts.ready} · 待验证 ${v.counts.unverified} · 拦下 ${v.counts.blocked} · 失败 ${v.counts.failed} · 跳过 ${v.counts.skipped}（没改笔记）`
-          : `已执行 ${v.counts.total} 条：成功 ${v.counts.ok} · 失败 ${v.counts.failed} · 拦下 ${v.counts.blocked} · 跳过 ${v.counts.skipped}`]
-        for (const item of v.items) {
-          const mark = item.status === 'ok' ? '✓'
-            : item.status === 'ready' ? '·'
-            : item.status === 'unverified' ? '?'
-            : item.status === 'skipped' ? '↷' : '✗'
-          lines.push(`${mark} ${item.index + 1}. ${item.op}${item.path ? ' ' + item.path : ''} — ${item.message}`)
-          for (const warning of item.warnings) lines.push('   ' + warning)
-        }
-        if (v.dryRun) {
-          lines.push(v.opsRef
-            ? `若修改 ops，须重跑 dry_run。确认上述计划后，传 dry_run: false + expect_stamp: "${v.stamp}" + ops_ref: "${v.opsRef}" 落盘（不用重发 ops）。`
-            : `若修改 ops，须重跑 dry_run。确认上述计划后，用原 ops 传 dry_run: false + expect_stamp: "${v.stamp}" 落盘。`)
-        } else {
-          lines.push(`stamp: ${v.stamp}`)
-        }
         return text(lines.join('\n'))
       },
     }),
@@ -1756,6 +1426,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
         properties: {
           from: S.str('来源笔记的相对路径'),
           to: S.str('目标笔记：相对路径或标题'),
+          strict: S.bool('false（默认）= 目标找不到时返回 ok:false，让循环继续；true = 直接抛错'),
         },
         required: ['from', 'to'],
         additionalProperties: false,
@@ -1767,16 +1438,30 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
           to: { type: 'string' },
           link: { type: 'string' },
           added: { type: 'boolean' },
-        }, ['notebook', 'from', 'to', 'link', 'added']),
+          ok: { type: 'boolean' },
+          code: { type: 'string' },
+          message: { type: 'string' },
+        }, ['notebook', 'from', 'to', 'link', 'added', 'ok']),
       },
       async run(args, env) {
         const cfg = configFor(env.workspace, env.sessionId)
         await ensureNotebook(cfg, env.signal)
-        const r = await linkNotes(cfg, String(args.from), String(args.to), env.signal)
-        return { notebook: cfg.notebook, from: r.from, to: r.to, link: r.link, added: r.added }
+        const from = String(args.from)
+        const to = String(args.to)
+        try {
+          const r = await linkNotes(cfg, from, to, env.signal)
+          return { notebook: cfg.notebook, from: r.from, to: r.to, link: r.link, added: r.added, ok: true }
+        } catch (err) {
+          // PTC 里一次调用失败会 reject 整个程序：循环写链接时默认把失败当值返回，
+          // 让剩下的条目继续跑；要「失败即停」的调用方传 strict: true。
+          if (args.strict === true) throw err
+          const code = err instanceof ZkError ? err.code ?? 'link-failed' : 'link-failed'
+          return { notebook: cfg.notebook, from, to, link: '', added: false, ok: false, code, message: errorText(err) }
+        }
       },
       render(_args, value) {
-        const v = value as { from: string; to: string; link: string; added: boolean }
+        const v = value as { from: string; to: string; link: string; added: boolean; ok: boolean; code?: string; message?: string }
+        if (!v.ok) return text(`${v.from} → ${v.to} 没链上（${v.code}）：${v.message ?? ''}`)
         return text(`${v.from} → ${v.link} ${v.added ? '已添加' : '已存在，没有重复添加'}`)
       },
     }),
