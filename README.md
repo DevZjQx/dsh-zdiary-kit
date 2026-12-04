@@ -1,4 +1,4 @@
-# dsh-zdiary-kit 3.19.1
+# dsh-zdiary-kit 3.19.2
 
 给 [DSH](https://github.com/deepseek-ai/deepseek-harness) 增加知识库和日记本。插件通过 [zk](https://github.com/zk-org/zk) 检索和写入 Markdown 笔记，提供 agent 工具、记忆注入、设置页和本机只读视图。
 
