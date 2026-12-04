@@ -1178,7 +1178,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
           type: S.enum('笔记类型（写进 frontmatter；layered 结构下决定模板的分节，不给 dir 时也决定目录）', NOTE_KINDS),
           authority: S.enum('可信度（写进 frontmatter，给未来的自己判断该不该引用）', ['official', 'expert', 'informal']),
           group: S.str('zk 的 group 名（一般不用给：目录会自动匹配 group）'),
-          links: S.arr('要链接到的笔记（相对路径或标题）', S.str('目标笔记')),
+          links: S.arr('要链接到的笔记（相对路径或标题，必须已存在；找不到只告警，不会链到别的笔记）', S.str('目标笔记')),
         },
         required: ['title'],
         additionalProperties: false,
@@ -1341,7 +1341,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
             text: S.str('append：要追加的 Markdown 内容'),
             heading: S.str('append：可选，先写一个二级标题'),
             from: S.str('link：来源笔记的相对路径'),
-            to: S.str('link：目标笔记（相对路径或标题）'),
+            to: S.str('link：目标笔记（相对路径或标题，必须已存在；找不到这一条失败，不会链到别的笔记）'),
             date: S.str('daily：哪天（today / yesterday / 2026-01-01），默认今天'),
             entry: S.str('daily：要追加的一段记录；不给就只确保日记存在'),
           }, ['op'])),
@@ -1727,7 +1727,9 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
       name: 'zk_link',
       description:
         '在两篇笔记之间建立 wiki 双链：把 [[目标]] 追加到来源笔记末尾，已存在不重复添加。' +
-        '目标可以给相对路径，也可以给标题；根目录 meta 文件不作为来源或目标。',
+        '目标可以给相对路径，也可以给标题；根目录 meta 文件不作为来源或目标。' +
+        '目标必须已经存在：路径按文件找（补一次 .md，wiki 链写的是不带后缀的 stem），' +
+        '标题按整串相等匹配；对不上直接报「找不到」，不会退化成全文检索链到别的笔记。',
       parameters: {
         type: 'object',
         properties: {

@@ -1823,6 +1823,25 @@ describe('notes', () => {
     expect(fs.readFileSync(a.absPath, 'utf8').match(/\[\[notes\//g)?.length).toBe(1)
   })
 
+  it('错链：路径形态目标不存在就拒绝，不拿检索 top1 冒充（真机事故回归）', async () => {
+    const a = await zk.createNote(cfg, { title: '错链来源', content: '正文，还没有链接' })
+    // 库里有标题相近的笔记：旧实现的 findNote 会退回全文检索，把它当成目标链上
+    await zk.createNote(cfg, { title: '1017提升空间', content: '空间正文' })
+    await expect(zk.linkNotes(cfg, a.path, 'notes/concepts/转发等于转嫁理解成本'))
+      .rejects.toThrow(/找不到要链接的笔记/)
+    expect(fs.readFileSync(a.absPath, 'utf8')).not.toContain('[[')
+
+    // 双链写的是不带后缀的 stem：路径补 .md 后能精确命中磁盘
+    const b = await zk.createNote(cfg, { title: '错链精确目标', content: '正文' })
+    const linked = await zk.linkNotes(cfg, a.path, b.path.replace(/\.md$/, ''))
+    expect(linked.link).toBe('[[' + b.path.replace(/\.md$/, '') + ']]')
+
+    // 标题只认归一化后精确相等：多一个字就是「找不到」，不当模糊匹配
+    await expect(zk.linkNotes(cfg, a.path, '错链精确目标的')).rejects.toThrow(/找不到要链接的笔记/)
+    // findNote 同一口径：路径形态不存在就是 null，不退化成关键词检索
+    expect(await zk.findNote(cfg, 'notes/concepts/转发等于转嫁理解成本')).toBeNull()
+  })
+
   it('双链小节沿用旧标题「## 链接」', async () => {
     const a = await zk.createNote(cfg, { title: '旧格式 A', content: '内容' })
     const b = await zk.createNote(cfg, { title: '旧格式 B', content: '内容' })
@@ -2725,6 +2744,19 @@ describe('tools', () => {
     expect(lossyPaths(warned)).toEqual([])
   })
 
+  it('zk_new links：目标不存在只警告，正文里不出现任何别的 [[…]]（真机事故回归）', async () => {
+    const newTool = toolsFeature.buildTools().find((d) => d.name === 'zk_new')!
+    const value = await newTool.execute(
+      { title: '错链工具回归', body: '正文', links: ['notes/concepts/转发等于转嫁理解成本'] },
+      { signal: AbortSignal.timeout(30_000) },
+    ) as Record<string, unknown>
+    // 笔记照建：链接失败只降级成告警
+    expect(fs.existsSync(String(value.absPath))).toBe(true)
+    expect(value.links).toEqual([])
+    expect((value.warnings as string[]).join('\n')).toContain('找不到要链接的笔记')
+    expect(fs.readFileSync(String(value.absPath), 'utf8')).not.toContain('[[')
+  })
+
   it('zk_use：不带参数只列；没有会话 id 时拒绝切换', async () => {
     const defs = toolsFeature.buildTools()
     const use = defs.find((d) => d.name === 'zk_use')!
@@ -3100,6 +3132,14 @@ describe('zk_batch', () => {
     expect(itemsOf(done).map((item) => item.status)).toEqual(['blocked', 'ok', 'blocked', 'ok'])
     // op 枚举不认识的取值在参数校验就被拒（整次调用报错，不会走到这里）
     await expect(call({ ops: [{ op: 'nope' }] })).rejects.toThrow(/只能是/)
+  })
+
+  it('link：目标不存在就失败，不退化成「检索 top1」（真机错链回归）', async () => {
+    const made = itemsOf(await commit([{ op: 'new', title: '批错链来源' }]))[0]!
+    const done = await commit([{ op: 'link', from: made.path, to: 'notes/concepts/转发等于转嫁理解成本' }])
+    expect(itemsOf(done)[0]!.status).toBe('failed')
+    expect(itemsOf(done)[0]!.message).toContain('找不到要链接的笔记')
+    expect(fs.readFileSync(path.join(notebook, made.path), 'utf8')).not.toContain('[[')
   })
 
   it('预演跟踪新建路径：后续追加、加链与撞名都与执行一致', async () => {

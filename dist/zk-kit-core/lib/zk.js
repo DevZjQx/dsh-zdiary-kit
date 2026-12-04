@@ -1323,9 +1323,9 @@ function walkSeedTarget(raw) {
         target = String(wrapped[1] ?? '');
     return target.split('|')[0].split('#')[0].trim().replace(/\\/g, '/').replace(/^\.\//, '');
 }
-/** 看起来是路径（含目录分隔符或 .md 后缀）—— 路径种子不查索引，直接看磁盘 */
+/** 看起来是路径（含目录分隔符或笔记后缀）—— 路径形态不查索引，直接看磁盘 */
 function looksLikePath(target) {
-    return target.includes('/') || /\.(md|markdown)$/i.test(target);
+    return target.includes('/') || NOTE_EXT.test(target);
 }
 function seedAt(cfg, rel, opts = {}) {
     const root = path.resolve(cfg.notebook);
@@ -1335,9 +1335,10 @@ function seedAt(cfg, rel, opts = {}) {
     // 种子也是「进入网络的入口」：meta / raw 不是可导航的笔记，归档要先显式允许。
     // 与邻居侧的 `excludedNames` 同口径 —— 不能只有邻居过滤、种子随便进。
     const norm = rel.replace(/\\/g, '/').replace(/^\.\//, '');
-    if (isMetaPath(norm))
+    // 调用方要自己给出「这是 meta / raw」的准确报错时（写双链、指定替代笔记），允许解析出来
+    if (!opts.allowExcluded && isMetaPath(norm))
         return null;
-    if (norm === 'raw' || norm.startsWith('raw/'))
+    if (!opts.allowExcluded && (norm === 'raw' || norm.startsWith('raw/')))
         return null;
     if (!opts.includeArchived && inArchive(cfg, norm))
         return null;
@@ -1356,7 +1357,13 @@ function seedAt(cfg, rel, opts = {}) {
     return { title: title || path.basename(rel, path.extname(rel)), path: rel, absPath: abs };
 }
 /**
- * 种子解析：路径 / `[[路径]]` 只看磁盘（0 个子进程）；标题 / `[[id]]` 走一次 `zk list -M exact`（1 个子进程）。
+ * 笔记引用解析（严格）：路径 / `[[路径]]` 只看磁盘（0 个子进程）；标题 / `[[id]]`
+ * 走一次 `zk list -M exact`（1 个子进程）。
+ *
+ * **不做全文检索兜底**：路径写错 / 标题不存在就是没找到，绝不拿检索 top1 冒充目标。
+ * 真机事故里 `[[notes/concepts/转发等于转嫁理解成本]]` 指向一个还不存在的文件，
+ * 旧的 `findNote` 退回全文检索，把它静默链到了 `1017提升空间`，`linkNotes` 还报成功。
+ * 所以「写进库里的引用」（双链、替代笔记、走图种子）都必须走这个入口。
  *
  * 为什么不用「全库扫描 + resolveWikiTarget」：10k 上那是一整趟 `zk list`（约 2.6 s / 2 MB），
  * 会把单种子 1 跳从 2 个进程抬到 3 个，与 R8 的成本口径不符。
@@ -1364,12 +1371,12 @@ function seedAt(cfg, rel, opts = {}) {
  * （`记忆预算` 会同时命中 `记忆预算的另一篇`），所以拿到候选后还要在 JS 里比对一次
  * id / 标题 / 文件名，对不上就当没找到 —— 不拿第一个命中冒充种子。
  */
-async function resolveWalkSeed(cfg, raw, opts = {}, signal) {
+export async function resolveNoteRef(cfg, raw, opts = {}, signal) {
     const target = walkSeedTarget(raw);
     if (!target)
         return null;
     if (looksLikePath(target)) {
-        const candidates = /\.(md|markdown)$/i.test(target) ? [target] : [target, `${target}.md`];
+        const candidates = NOTE_EXT.test(target) ? [target] : [target, `${target}.md`];
         for (const candidate of candidates) {
             const hit = seedAt(cfg, candidate, opts);
             if (hit)
@@ -1407,7 +1414,7 @@ async function resolveWalkSeed(cfg, raw, opts = {}, signal) {
 export async function walkFrom(cfg, opts, signal) {
     const direction = opts.direction ?? 'both';
     const limit = Math.min(MAX_LINK_NOTES, Math.max(1, Math.trunc(opts.limit ?? 10)));
-    const seed = await resolveWalkSeed(cfg, opts.seed, { includeArchived: opts.includeArchived }, signal);
+    const seed = await resolveNoteRef(cfg, opts.seed, { includeArchived: opts.includeArchived }, signal);
     if (!seed)
         return { seed: null, notes: [], truncated: false, completeness: 'complete' };
     const directions = direction === 'both' ? ['in', 'out'] : [direction];
@@ -1608,16 +1615,25 @@ export async function readNote(cfg, p, signal) {
         return doc;
     return { ...doc, ...record, content: doc.content, chars: doc.chars, title: record.title || doc.title, tags: record.tags.length ? record.tags : doc.tags };
 }
-/** 按路径或搜索词找一篇 */
+/**
+ * 按路径或搜索词找一篇（只读展示用）。
+ *
+ * 路径形态（含 `/` 或带后缀）只认磁盘：文件不在就是 null，**不退回全文检索** ——
+ * 那会让「路径写错」静默变成「展示另一篇」，和错链是同一个坑（见 resolveNoteRef）。
+ * 双链写的是不带后缀的 stem，所以路径形态补一次 `.md` 再找。
+ * 标题 / 关键词形态照旧走检索：这是 `show --query` 的模糊入口。
+ */
 export async function findNote(cfg, query, signal) {
     const trimmed = query.trim();
     if (!trimmed)
         return null;
-    const looksLikePath = trimmed.includes('/') || /\.(md|markdown|org|txt)$/i.test(trimmed);
-    if (looksLikePath) {
-        const abs = absPathOf(cfg, trimmed);
-        if (fs.existsSync(abs))
-            return readNote(cfg, trimmed, signal);
+    if (trimmed.includes('/') || NOTE_EXT.test(trimmed)) {
+        for (const candidate of NOTE_EXT.test(trimmed) ? [trimmed] : [trimmed, `${trimmed}.md`]) {
+            const abs = absPathOf(cfg, candidate);
+            if (fs.statSync(abs, { throwIfNoEntry: false })?.isFile())
+                return readNote(cfg, candidate, signal);
+        }
+        return null;
     }
     const [hit] = await searchNotes(cfg, { query: trimmed, limit: 1 }, signal);
     if (!hit)
@@ -2085,12 +2101,20 @@ export async function linkNotes(cfg, fromPath, target, signal) {
         throw new ZkError(`笔记不存在：${fromPath}`);
     assertWritablePath(cfg, fromAbs);
     assertNotMeta(cfg, fromAbs, '作为链接来源');
-    const targetDoc = await findNote(cfg, target, signal);
+    // 严格解析：目标必须真的存在，且不接受「检索 top1 差不多像」（见 resolveNoteRef）。
+    // 归档不清洗（显式写路径一直能链），meta / raw 解析出来再由 assertNotMeta 报准确原因，
+    // 不能只说「找不到」。
+    const targetDoc = await resolveNoteRef(cfg, target, { includeArchived: true, allowExcluded: true }, signal);
     if (!targetDoc) {
-        // 目标必须存在：写一条指向空气的 `[[…]]` 只会变成断链，还不如当场报错并给出最像的几篇
+        // 写一条指向空气的 `[[…]]` 只会变成断链，还不如当场报错并给出最像的几篇
+        // 提示只拿目标本身检索：路径形态取冒名（写错路径时库里仍可能有一篇同名的）
+        const bare = walkSeedTarget(target);
+        const hintQuery = bare.includes('/') ? bare.slice(bare.lastIndexOf('/') + 1).replace(NOTE_EXT, '') : bare;
         let hints = [];
         try {
-            hints = (await searchNotes(cfg, { query: target, limit: 3 }, signal)).map((n) => `${n.title}（${n.path}）`);
+            hints = hintQuery
+                ? (await searchNotes(cfg, { query: hintQuery, limit: 3 }, signal)).map((n) => `${n.title}（${n.path}）`)
+                : [];
         }
         catch { /* 索引不可用就只报错 */ }
         throw new ZkError(`找不到要链接的笔记：${target}`, hints.length ? `是不是想链：${hints.join('、')}` : '先用 zk_search 查一下标题，或用 zk_new 把它建出来');
@@ -2263,7 +2287,8 @@ export async function supersedeNote(cfg, opts, signal) {
     let byStem = null;
     const by = opts.by?.trim();
     if (by) {
-        const target = await findNote(cfg, by, signal);
+        // 归档也解析出来：下面要区分「找不到」与「替代笔记自己就在归档里」
+        const target = await resolveNoteRef(cfg, by, { includeArchived: true, allowExcluded: true }, signal);
         if (!target)
             throw new ZkError(`找不到替代笔记：${by}`, '先把它建出来，再把 by 指向它');
         const targetAbs = absPathOf(cfg, target.absPath || target.path);

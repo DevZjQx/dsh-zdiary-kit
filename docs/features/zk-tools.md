@@ -133,6 +133,11 @@ layered 的 `entry.md` / `source.md` 天生带 `tags: []` —— 以前工具无
 `zk_append` 拒写根目录的 meta 文件（AGENTS / USER / MEMORY / DREAMS / INDEX / WORKFLOW，清单来自 `lib/meta.ts`）：追加会把记忆变成流水账，
 也让「这条记忆是谁改的」失去审计线索；子目录里的同名文件是普通笔记，照常可写。
 同一道守卫也覆盖 `zk_new`（不能新建根目录 meta）、`zk_link`（meta 不能作为来源或目标）与 `zk_supersede`（不能废弃 meta，否则会把它搬进 archive/）。
+双链目标只认**真的存在**的那一篇：含 `/` 或带后缀的按磁盘路径找（再补一次 `.md`，wiki 链写的是不带后缀的 stem），
+其余按归一化后的标题 / 文件名整串相等匹配；对不上就报「找不到要链接的笔记」，**不退回全文检索**。
+旧实现会退回检索取 top1：一次真机事故里，指向 `notes/concepts/转发等于转嫁理解成本`（当时还没建）的链接
+被静默链到 `1017提升空间`，`linkNotes` 还报成功，只有 `zk_lint` 能看见那条错边。
+`zk_new` / `zk_batch` 的链接失败仍只降级成告警，笔记照建。
 `raw/` 是只读目录：`zk_new` / `zk_append` / `zk_link` / `zk_supersede` / `zk_rename` 的写入入口都走 `assertWritablePath`，
 往里写会直接报错 —— 它被排除出索引，写进去的笔记不会报错、只是永远搜不到，那比失败更难查。
 `archive/` 同理只放 `zk_supersede` 搬进去的旧结论：`zk_new` 建在 `archive/`（或它的子目录）下会直接报错，
