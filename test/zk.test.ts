@@ -3220,6 +3220,10 @@ describe('zk_batch', () => {
     const value = await call({ ops: [] }).catch((err: Error) => err)
     expect(value).toBeInstanceOf(Error)
     expect(String((value as Error).message)).toContain('ops 不能为空')
+    // 提示要指向「原样重发 ops」，而不是把人推回单条工具（真机事故里就是这么放弃批量的）
+    expect(String((value as Error).message)).toContain('原样再发')
+    const barstamp = await call({ ops: [], expect_stamp: 'deadbeef' }).catch((err: Error) => err)
+    expect(String((barstamp as Error).message)).toContain('不做跨调用缓存')
     const one = await call({ ops: [{ op: 'append' }] })
     expect(lossyPaths(one)).toEqual([])
     expect(itemsOf(one)[0]!.status).toBe('blocked')

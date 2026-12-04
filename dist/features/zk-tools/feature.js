@@ -1201,10 +1201,14 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                 const cfg = configFor(env.workspace, env.sessionId);
                 const dryRun = args.dry_run !== false;
                 const ops = Array.isArray(args.ops) ? args.ops : [];
-                if (!ops.length) {
-                    throw new ZkError('ops 不能为空', '给至少一条操作；单条写入用 zk_new / zk_append / zk_link');
-                }
                 const expect = typeof args.expect_stamp === 'string' ? args.expect_stamp.trim() : '';
+                if (!ops.length) {
+                    // 真机事故：模型想探「戳能不能单独复用」，发了 ops: [] 只带意图；
+                    // 旧提示只推单条工具，于是它放弃批量、改在 run_code 里循环 zk_new。
+                    throw new ZkError('ops 不能为空', expect
+                        ? '戳只和同一组 ops 一起用，不做跨调用缓存：落盘时把预演时的 ops 原样再发一遍，别只发戳'
+                        : '批量落盘要把预演时的 ops 原样再发一遍；单条写入用 zk_new / zk_append / zk_link');
+                }
                 if (!dryRun && !expect)
                     throw new ZkError('落盘必须提供 expect_stamp', '先用同一组 ops 预演');
                 if (!hasNotebook(cfg))
