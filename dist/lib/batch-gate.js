@@ -4,8 +4,9 @@
  * 判据全部复用既有实现，这里只把结论从「写完之后提示」挪到「写之前拦住」：
  *   · 空模板小节：根因写在 lib/sections.ts 头注释里 —— 正文第一行就是自己起的 `## x` 时，
  *     模板的 `## Content` / `## Key claims` 槽必然空着（`{{content}}` 落在它们下面）。
- *     写前只看正文形状即可，不必等文件建出来再读一遍。判据与之对齐：正文第一行是
- *     **模板自己的槽或中性小节**时不算错位（那种情况 sections.ts 也不会报）。
+ *     写前用**真实模板 + 正文**渲染一遍，再交给 sections.ts 判（`templateSlotBlock`）：
+ *     「槽空着」与第一行是不是中性小节无关，正文以 `## Summary` 开头、后面再起 `## 证据`
+ *     时一样会空（只盯第一行会漏判这一整类）。模板读不到时退回只看第一行的粗判据。
  *   · 标签只差大小写（`similarTags` 的 kind === 'case'）：无歧义，硬拒并给出库里已有的写法。
  *   · 标签互为包含 / 字符相近（kind === 'similar'）：有歧义（`记忆` ⊂ `AI记忆` 可能是两件事），
  *     只警告 —— 与 zk_new 的既有口径一致（`tagHints` 注释：新标签本身是正常写作）。
@@ -15,8 +16,10 @@
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { TEMPLATE_CONTENT_SLOTS } from './sections.js';
+import { effectivePaths, normGroupPath, parseGroupBlocks } from './notebook-config.js';
+import { TEMPLATE_CONTENT_SLOTS, emptyTemplateSlots } from './sections.js';
 import { similarTags } from './similar.js';
 import { absPathOf, inArchive, ZkError } from './zk.js';
 /**
@@ -35,6 +38,10 @@ export function titleKey(title) {
  * 为什么只认 `##`：sections.ts 的 ad-hoc 判据只看 level 2；正文以 `#` 开头不会让内容槽「错位」。
  * 为什么放行模板自己的槽：正文第一行写 `## Content` 时槽不空，sections.ts 不报（那会多出一个
  * 重复标题，属于 zk_new 描述里已经提醒的另一件事，不在这里拦）。
+ *
+ * 注意这是**粗判据**：它只看第一行，放行 `## Summary` 不代表整篇不错位（后面再起
+ * `## 证据` 就会让 Key claims / Quotes 空着）。能读模板时以 `templateSlotBlock` 为准，
+ * 这里只做模板读不到时的兜底。
  */
 export function leadingHeadingBlock(body) {
     const first = String(body ?? '').split(/\r?\n/).map((line) => line.trim()).find((line) => line !== '');
@@ -52,6 +59,84 @@ export function leadingHeadingBlock(body) {
         return '';
     return `正文第一行是「## ${title}」：模板的内容槽（## Content / ## Key claims / ## Quotes）会空着，正文被写到了槽外面。` +
         '两种修法：把这段内容并进模板已有的小节（这行标题删掉，让它成为该小节的开头），或者换一个文档结构。';
+}
+/** 模板名 → 绝对路径：zk 的规则是「绝对路径或 ~/ 原样，其余相对 .zk/templates/」 */
+function templateAbsPath(notebook, name) {
+    if (name.startsWith('~/'))
+        return path.join(os.homedir(), name.slice(2));
+    if (path.isAbsolute(name))
+        return name;
+    return path.join(notebook, '.zk', 'templates', name);
+}
+/** `[note] template`（zk 默认 default.md）；只读到下一个 section 为止。 */
+function defaultTemplateName(configText) {
+    let section = '';
+    for (const line of configText.split(/\r?\n/)) {
+        const header = /^\s*\[([^\]]+)\]/.exec(line);
+        if (header) {
+            section = header[1].trim();
+            continue;
+        }
+        if (section !== 'note')
+            continue;
+        const hit = /^\s*template\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(line);
+        if (hit)
+            return (hit[1] ?? hit[2] ?? '').trim() || 'default.md';
+    }
+    return 'default.md';
+}
+/**
+ * 新笔记会命中哪个模板：给了 group 就用那个组（zk `-g` 会按组选模板），
+ * 否则按目录找路径前缀命中的组（zk 0.15：最具体的那条赢），再回退到 `[note] template`。
+ */
+function templateNameFor(configText, dir, group) {
+    const blocks = parseGroupBlocks(configText);
+    if (group) {
+        const named = blocks.get(group);
+        if (named && !named.duplicate)
+            return named.template?.trim() || defaultTemplateName(configText);
+    }
+    const target = normGroupPath(dir);
+    let best = null;
+    for (const block of blocks.values()) {
+        const paths = effectivePaths(block);
+        if (!paths)
+            continue;
+        for (const raw of paths) {
+            const prefix = normGroupPath(raw);
+            if (prefix !== '' && target !== prefix && !target.startsWith(prefix + '/'))
+                continue;
+            if (!best || prefix.length > best.path.length)
+                best = { path: prefix, template: block.template };
+        }
+    }
+    return best?.template?.trim() || defaultTemplateName(configText);
+}
+/**
+ * 用真实模板预演这篇笔记会长成什么样，再交给 sections.ts 判空槽。
+ *
+ * sections.ts 的判据是「内容槽空着 + 另有非槽非中性的 h2 有内容」，跟第一行是不是中性小节
+ * 无关：正文以 `## Summary` 开头、后面再起 `## 证据` 时，模板的 Key claims / Quotes 一样空着
+ * （zk_new 落盘后报的就是这个）。只看第一行会漏掉这一整类，所以这里渲染整篇再判。
+ *
+ * 模板读不到、或没有 `{{content}}` 时不猜：返回空串，交给 `leadingHeadingBlock` 兜底。
+ */
+export function templateSlotBlock(cfg, notebookConfig, dir, body, group) {
+    const name = templateNameFor(notebookConfig, dir, group);
+    let template;
+    try {
+        template = fs.readFileSync(templateAbsPath(cfg.notebook, name), 'utf8');
+    }
+    catch {
+        return '';
+    }
+    if (!template.includes('{{content}}'))
+        return '';
+    const slots = emptyTemplateSlots(template.replaceAll('{{content}}', body)).map((slot) => slot.heading);
+    if (!slots.length)
+        return '';
+    return `正文会让模板 ${name} 的内容槽空着：${slots.join('、')} —— 正文写在了模板小节外面。` +
+        '两种修法：把这段内容并进模板已有的小节（删掉自己起的那行标题，让它成为该小节的开头），或者换一个文档结构。';
 }
 /** 标签闸门：`case` 硬拒、`similar` 只警告，判据与写出路径共用 lib/similar.ts 的 same 一份 */
 export function tagGate(tags, inventory) {

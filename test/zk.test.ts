@@ -3019,6 +3019,43 @@ describe('zk_batch', () => {
     expect(made.warnings.some((warning) => warning.includes('模板小节仍空着'))).toBe(false)
   })
 
+  it('闸门：正文以 ## Summary 开头、后面另起小节也算错位（真实失败形状，layered）', async () => {
+    const layeredDir = path.join(home, 'batch-layered-slots')
+    store.writeConfig({
+      notebooks: { default: { path: notebook, structure: 'flat' }, gate: { path: layeredDir, structure: 'layered' } },
+      active: 'gate',
+      notesDir: 'notes',
+      dailyDir: 'journal',
+      defaultTags: ['default'],
+    })
+    try {
+      const tool = toolsFeature.buildTools(() => layeredDir).find((d) => d.name === 'zk_batch')!
+      const run = async (args: Record<string, unknown>) => await tool.execute(args, { signal: AbortSignal.timeout(60_000) }) as Record<string, unknown>
+      await notebookLib.ensureNotebook(store.config(layeredDir))
+      // 真机事故里的 5 条正文全是这个形状：预演 ready、落盘后才由后置复核报空槽
+      const broken = {
+        op: 'new', title: '批中性首行', type: 'source',
+        body: '## Summary\n\n摘要。\n\n## 证据\n\n- 一条证据\n\n## 边界\n\n- 一条边界',
+      }
+      // 只重复模板自己的小节、没有额外的 h2：sections.ts 不报，闸门也不该拦
+      const fine = {
+        op: 'new', title: '批槽内小节', type: 'source',
+        body: '## Summary\n\n摘要。\n\n## Key claims\n\n- 一条\n\n## Quotes\n\n> 一句',
+      }
+      const plan = await run({ ops: [broken, fine] })
+      expect(itemsOf(plan).map((item) => item.status)).toEqual(['blocked', 'ready'])
+      expect(itemsOf(plan)[0]!.message).toContain('Key claims')
+      expect(itemsOf(plan)[0]!.message).toContain('Quotes')
+      // 拦下的那条不带戳也落不了盘；放行的那条照建，且后置复核不再报空槽
+      const done = await run({ ops: [broken, fine], dry_run: false, expect_stamp: plan.stamp })
+      expect(itemsOf(done).map((item) => item.status)).toEqual(['blocked', 'ok'])
+      expect(itemsOf(done)[1]!.warnings.some((warning) => warning.includes('模板小节仍空着'))).toBe(false)
+      expect(await zk.searchNotes(store.config(layeredDir), { query: '批中性首行', limit: 5 })).toHaveLength(0)
+    } finally {
+      store.writeConfig({ notebooks: { default: { path: notebook, structure: 'flat' } }, active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal', defaultTags: ['default'] })
+    }
+  })
+
   it('标签闸门：只差大小写硬拒，互为包含只警告', async () => {
     await commit([{ op: 'new', title: '批标签样板', body: '正文', tags: ['BatchTagCase', '记忆'] }])
     const plan = await call({

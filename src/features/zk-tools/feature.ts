@@ -21,7 +21,7 @@ import { S, validateArgs } from '../../lib/tool.ts'
 import type { SchemaNode } from '../../lib/tool.ts'
 import {
   batchName, existingNameClash, existingTitleDup, leadingHeadingBlock,
-  snapshotStamp, tagGate, tagInventory, titleKey,
+  snapshotStamp, tagGate, tagInventory, templateSlotBlock, titleKey,
 } from '../../lib/batch-gate.ts'
 import { NOTE_KINDS, NOTE_TYPE_VALUES, ensureNotebook, newNoteDir } from '../../lib/notebook.ts'
 import {
@@ -1317,7 +1317,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
         '一次写入多条：新建笔记 / 追加内容 / 建双链 / 记日记，按 ops 顺序逐条执行，全批只做一遍全库扫描。' +
         '需要已初始化的笔记本。默认 dry_run: true，不改笔记：逐条给 ready / unverified / blocked / skipped 与原因。' +
         '确认后用相同 ops 传 dry_run: false 和预演的 expect_stamp；不匹配就整批拒绝。' +
-        '写前硬拒（不落盘）：正文第一行自己起 ## 标题（模板内容槽会空着）、标签与库里已有标签只差大小写、库或批内已有同标题。' +
+        '写前硬拒（不落盘）：正文会让模板内容槽空着（按真实模板渲染后判，不只是看第一行）、标签与库里已有标签只差大小写、库或批内已有同标题。' +
         '只警告不拦：标签互为包含或字符相近（#AI记忆 与 #记忆 可能是两件事）。' +
         '批内同标题只跳那一条、其余照建；每条结果都在 items[i] 里单报，一条失败不影响其他条。单批建议不超过 30 条。',
       parameters: {
@@ -1329,7 +1329,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
             op: S.enum('操作类型：new 新建 / append 追加 / link 建双链 / daily 记日记', ['new', 'append', 'link', 'daily']),
             title: S.str('new：笔记标题（会成为一级标题）'),
             name: S.str('new：文件名（不含扩展名，也不要带目录）；中文标题建议给，否则是长拼音'),
-            body: S.str('new：正文 Markdown。第一行不要是自己起的 ## 标题（会让模板内容槽空着，会被拦）'),
+            body: S.str('new：正文 Markdown。别让模板的内容槽空着自己另起小节：第一行不是 ## 标题也不一定安全（预演按真实模板渲染后判，空槽就拦）'),
             summary: S.str('new：一句话摘要（填进模板的 ## Summary）'),
             tags: S.arr('new：标签（不写 #）。与设置里的默认标签合并', S.str('标签名')),
             type: S.enum('new：笔记类型（写进 frontmatter；layered 下不给 dir 时也决定目录）', NOTE_KINDS),
@@ -1444,8 +1444,11 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
                 ...(Array.isArray(op.tags) ? op.tags.map(String) : []),
               ].map((tag) => tag.trim().replace(/^#+/, '')).filter(Boolean))]
 
-              // 闸门 1：正文第一行自己起 ## 标题 → 模板内容槽必然空着（判据见 lib/sections.ts 头注释）
-              const bodyBlock = leadingHeadingBlock(op.body === undefined ? '' : String(op.body))
+              // 闸门 1：正文会让模板内容槽空着（判据见 lib/sections.ts 头注释）
+              // 先用真实模板渲染整篇再判（`## Summary` 开头 + 后面另起小节也算）；模板读不到时退回只看第一行
+              const bodyText = op.body === undefined ? '' : String(op.body)
+              const bodyBlock = templateSlotBlock(cfg, notebookConfig, dir, bodyText,
+                op.group === undefined ? undefined : String(op.group)) || leadingHeadingBlock(bodyText)
               if (bodyBlock) {
                 record(index, kind, 'blocked', '', bodyBlock)
                 continue
