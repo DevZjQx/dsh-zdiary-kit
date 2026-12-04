@@ -206,11 +206,11 @@ describe('技能优先的宿主注册', () => {
       }
       await expect(open.execute({ tier: 'read' }, exec)).rejects.toThrow('请先用 skill 加载 zdiary')
       expect(open.description).not.toMatch(/read|周审|记日记/)
-      expect(value?.content).toMatch(/^- `write`：.*写笔记/m)
+      expect(value?.content).toMatch(/^- `read_write`：.*读写笔记/m)
       host.load(agent)
       expect(before.names()).toEqual([])
       expect((await host.resolve(agent)).names()).toEqual(['zdiary_open'])
-      expect(open.parameters).toMatchObject({ properties: { tier: { enum: ['read', 'write', 'read_write', 'all'] } }, required: ['tier'] })
+      expect(open.parameters).toMatchObject({ properties: { tier: { enum: ['read', 'read_write', 'all'] } }, required: ['tier'] })
       await expect(open.execute({ workflow: 'read' }, { agent, signal })).rejects.toThrow('参数不合法')
       await open.execute({ tier: 'read' }, { agent, signal })
       expect((await host.resolve(agent)).names()).toEqual(['zdiary_open', 'zk_context', 'zk_query', 'zk_recall', 'zk_search', 'zk_walk'])
@@ -301,25 +301,6 @@ describe('技能优先的宿主注册', () => {
         resumed.load(agent)
         expect((await resumed.resolve(agent)).names()).toEqual(visible)
       } finally { resumed.close() }
-    } finally { host.close(); store.writeConfig({ skillFirst: false }) }
-  })
-
-  test('write 档：只开写笔记常用的 10 个工具，不含改名/废弃', async () => {
-    const agent = { id: 'skill-first-write' }
-    store.writeConfig({ skillFirst: true })
-    const host = await mount()
-    try {
-      host.load(agent)
-      const open = (await host.resolve(agent)).get('zdiary_open')!
-      const expected = ['zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_context',
-        'zk_use', 'zk_new', 'zk_daily', 'zk_append', 'zk_link']
-      expect(await open.execute({ tier: 'write' }, { agent, signal })).toMatchObject({ tier: 'write', tools: expected })
-      const names = (await host.resolve(agent)).names()
-      expect(names).toContain('zk_new')
-      expect(names).not.toContain('zk_rename')
-      // 再升 read_write 只补两个整理工具
-      const upgraded = await open.execute({ tier: 'read_write' }, { agent, signal }) as { tools: string[] }
-      expect([...upgraded.tools].sort()).toEqual([...expected, 'zk_rename', 'zk_supersede'].sort())
     } finally { host.close(); store.writeConfig({ skillFirst: false }) }
   })
 

@@ -30,7 +30,7 @@
 
 `skillFirst` 默认关闭，保存后须重载插件或重启 DSH。开启需宿主支持逐步工具选择和技能加载（例如 DSH 0.2.2-rc.5）；能力不足时不开放内置工具。需要直接使用内置工具时可关闭此设置并重载。
 
-先调用 `skill({ name: "zdiary" })`。宿主确认成功加载本插件的技能后，下一步才会显示 `zdiary_open`。按技能指引用 `tier` 选档，例如 `zdiary_open({ tier: "read_write" })`；返回值也用 `tier`。四个档位依次包含前档：`read`（5 个查询工具）、`write`（10 个：加新建 / 追加 / 双链 / 日记 / 切库）、`read_write`（12 个：再加改名 / 废弃）和 `all`（全部 17 个，含记忆 / 周审 / 统计）。
+先调用 `skill({ name: "zdiary" })`。宿主确认成功加载本插件的技能后，下一步才会显示 `zdiary_open`。按技能指引用 `tier` 选档，例如 `zdiary_open({ tier: "read_write" })`；返回值也用 `tier`。三个档位是 `read`（5 个工具）、`read_write`（12 个工具）和 `all`（全部 17 个内置工具）。
 
 档位从下一步起生效，同一会话只升不降。选档只改变工具可见性，不执行笔记操作，也不是权限控制；周审需要强制只读时，由宿主限制写入工具。原工具的参数、返回格式与业务守卫不变，别名仍由 `aliasTools` 单独控制。
 
@@ -195,8 +195,8 @@ YAML 独有的转义（`\N`、`\_`）不是合法 JSON，退回「去掉引号�
   （`zk_batch` 因此删除）；写操作要做成一轮内能跑完的普通循环。
 - **只有打印 / 返回的东西进对话**：工具结果在程序里是结构化值，`render` 只服务人看的对话与 UI。
   所以判定逻辑要靠值（`ok` / `code` / `sections` / `id` / `emptyTemplateSections`），不能靠中文文案。
-- **每步的 SDK 都进系统提示**：工具描述 + 入参 + 出参类型都算 token（`read` 约 13.5k 字符、`write` 约 19.9k、
-  `read_write` 约 22.2k、`all` 约 45.9k）。档位按任务选，别默认开 `all`；`test/zk.test.ts` 有一条各档上限的回归。
+- **每步的 SDK 都进系统提示**：工具描述 + 入参 + 出参类型都算 token（`read` 约 13.5k 字符、`read_write` 约 22.2k、
+  `all` 约 45.9k）。档位按任务选，别默认开 `all`；`test/zk.test.ts` 有一条各档上限的回归。
 - **失败要能继续**：`zk_new` 的 `on_conflict: "skip"` 与 `zk_link` 的默认软失败让循环不中断；要「失败即停」传 `strict: true`。
 
 **为什么删 `zk_read`、却留着 `zk_append`.** 读文件是宿主的事；追加不是：原生 `edit` 没有 append，而且要求

@@ -5,7 +5,7 @@ import { WORK_DIR } from '../../config/paths.ts'
 import type { PluginContext, SkillRegistrationLike, SkillsLike, ToolActivationContextLike, ToolDefinitionLike, ToolsLike } from '../../lib/dsh.ts'
 import { S, validateArgs } from '../../lib/tool.ts'
 
-const tiers = ['read', 'write', 'read_write', 'all'] as const
+const tiers = ['read', 'read_write', 'all'] as const
 type Tier = typeof tiers[number]
 const highestFirst = [...tiers].reverse()
 
@@ -17,21 +17,10 @@ const skill: SkillRegistrationLike = {
 
 ## 开放工具
 
-调用 \`zdiary_open({ tier: "…" })\`，选能完成任务的最低档（下一步生效）。
+调用 \`zdiary_open({ tier: "…" })\`，选能完成任务的最低档。
 - \`read\`：查笔记、读原文、找来源。
-- \`write\`：在 read 之上加新建 / 追加 / 双链 / 日记 / 切库 —— 写笔记的常用档。
-- \`read_write\`：再加改名、废弃旧笔记。只做整理时才需要。
+- \`read_write\`：读写笔记、记日记、改链接、重命名、替换旧笔记或切库。
 - \`all\`：全部内置工具；写记忆、周审、看统计用这一档。
-
-## 程序化调用（PTC / run_code）
-
-- **第一轮就开对档**：这轮要写就 \`zdiary_open({ tier: "write" })\`，别让「先查后写」多花一轮。
-- **只读并发**：\`Promise.all([...])\` 一次发多个 \`zk_search\` / \`zk_query\` / \`read\`。写调用是串行的，别并发写。
-- **循环写**：\`for (const n of notes) { const r = await tools.zk_new({ ...n, on_conflict: "skip" }); console.log(r.path, r.id) }\`。
-  \`on_conflict: "skip"\` 撞标题不抛错；\`zk_link\` 目标找不到默认返回 \`ok:false\`，要「失败即停」才传 \`strict: true\`。
-- **每轮是新进程**：上一轮的 \`const\` 不在了。要接着用就打印出来，或从 \`r.absPath\` 重新读。
-- **只打印需要的字段**：\`path\` / \`id\` / \`sections\` / 告警 \`code\`；别打印整篇正文，中间结果不进对话。
-- **一个程序一个阶段**：查 → 写 → 核，别把搜索和大批写入塞进同一个程序。
 
 ## 查阅与写入
 
@@ -69,11 +58,9 @@ export function registerSkillSurface(host: PluginContext, tools: ToolsLike, buil
       typeof host.on !== 'function' || typeof skills?.register !== 'function') return
   const get = tools.get.bind(tools)
   const read = ['zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_context']
-  const write = [...read, 'zk_use', 'zk_new', 'zk_daily', 'zk_append', 'zk_link']
   const tierTools: Record<Tier, string[]> = {
     read,
-    write,
-    read_write: [...write, 'zk_supersede', 'zk_rename'],
+    read_write: [...read, 'zk_use', 'zk_new', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede', 'zk_rename'],
     all: builtins.map(tool => tool.name),
   }
   const disposers: Array<() => void> = []
@@ -106,7 +93,7 @@ export function registerSkillSurface(host: PluginContext, tools: ToolsLike, buil
     }
     const opener: ToolDefinitionLike = {
       name: 'zdiary_open',
-      description: '按已加载的 zdiary 技能指引选档，从下一步起开放本会话的知识库工具。要写笔记直接选 write 档（前档依次包含，最低档够用就好）。',
+      description: '按已加载的 zdiary 技能指引选档，从下一步起开放本会话的知识库工具。',
       parameters,
       output: {
         schema: S.obj('已选择的工具档位', {
