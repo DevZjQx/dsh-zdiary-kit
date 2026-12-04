@@ -2890,9 +2890,9 @@ describe('tools', () => {
 })
 
 describe('zk_batch', () => {
-  const signal = AbortSignal.timeout(60_000)
   const batch = () => toolsFeature.buildTools().find((d) => d.name === 'zk_batch')!
-  const call = async (args: Record<string, unknown>) => await batch().execute(args, { signal }) as Record<string, unknown>
+  // 信号每次调用现开一个：describe 级别共享一个的话，前面所有测试跑完它就过期了（全套要跑好几分钟）
+  const call = async (args: Record<string, unknown>) => await batch().execute(args, { signal: AbortSignal.timeout(60_000) }) as Record<string, unknown>
   type Item = { index: number; op: string; status: string; path: string; message: string; warnings: string[] }
   const itemsOf = (value: Record<string, unknown>) => value.items as Item[]
   const render = (value: Record<string, unknown>) => batch().output.render({}, value)[0].text
@@ -3118,7 +3118,7 @@ describe('zk_batch', () => {
     })
     try {
       const tool = toolsFeature.buildTools(() => layeredDir).find((d) => d.name === 'zk_batch')!
-      const run = async (args: Record<string, unknown>) => await tool.execute(args, { signal }) as Record<string, unknown>
+      const run = async (args: Record<string, unknown>) => await tool.execute(args, { signal: AbortSignal.timeout(60_000) }) as Record<string, unknown>
       await notebookLib.ensureNotebook(store.config(layeredDir))
       const commitLayered = async (ops: Array<Record<string, unknown>>) => {
         const plan = await run({ ops })
