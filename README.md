@@ -38,6 +38,7 @@ dsh plugin --profile web add "link:/path/to/dsh-zdiary-kit"
 
 - **查找和阅读**。用 `zk_search` 查全文、标签和日期，用 `zk_query` 按类型、状态或目录过滤。拿到 `absPath` 后用 DSH 原生 `read` 读全文，宿主需挂载文件工具。用 `zk_walk` 查看一跳出链和反链。
 - **写笔记和日记**。先 `zk_search` 查重，再用 `zk_new` 新建笔记、`zk_append` 续写、`zk_link` 加双链。用 `zk_daily` 记录当天事项。分层库新建普通笔记时要选类型或提供有效的 group 目录。
+- **批量写**。一次要建十几条笔记时用 `zk_batch`：`ops` 数组里放新建 / 追加 / 加链 / 记日记，默认只出计划（`dry_run`），确认后带 `expect_stamp` 落盘。写前会拦住「正文第一行自己起 `##` 标题」和「标签只差大小写」，批内同标题只跳那一条。
 - **改名和整理**。用 `zk_rename` 改名并更新引用，或用 `zk_supersede` 归档旧结论。两者默认预演。`zk_lint` 报告断链、模板与记忆问题，`zk_dream` 汇总值得复核的材料。
 - **管理记忆**。宿主支持注入时，笔记本的 `AGENTS.md`、`USER.md` 和 `MEMORY.md` 随每步系统提示载入。可选的 `PERSONA.md` 单独注入，超出人格上限会告警，正文仍完整保留。用 `zk_context` 看注入内容和余量，用 `zk_memory_write` 预演追加，再确认写入。记忆条目格式和整理流程见 [记忆注入](docs/features/memory.md)。
 

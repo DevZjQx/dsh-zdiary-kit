@@ -60,7 +60,7 @@ export function registerSkillSurface(host: PluginContext, tools: ToolsLike, buil
   const read = ['zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_context']
   const tierTools: Record<Tier, string[]> = {
     read,
-    read_write: [...read, 'zk_use', 'zk_new', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede', 'zk_rename'],
+    read_write: [...read, 'zk_use', 'zk_new', 'zk_batch', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede', 'zk_rename'],
     all: builtins.map(tool => tool.name),
   }
   const disposers: Array<() => void> = []

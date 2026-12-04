@@ -6,7 +6,7 @@
 因为它每轮随 tool schema 注入；各输出字段、实现口径与边界的完整说明见本文档对应章节，不进每轮注入。
 与 `AGENTS.md` / `WORKFLOW.md` 重复的规则仍留在描述里，headless 宿主由 `zk_context` 兜底。
 
-**Owns.** 17 个内置工具定义（`zk_search` / `zk_query` / `zk_recall` / `zk_walk` / `zk_new` / `zk_append` / `zk_daily` / `zk_link` /
+**Owns.** 18 个内置工具定义（`zk_search` / `zk_query` / `zk_recall` / `zk_walk` / `zk_new` / `zk_batch` / `zk_append` / `zk_daily` / `zk_link` /
 `zk_supersede` / `zk_rename` / `zk_context` / `zk_memory_write` / `zk_memory_report` / `zk_lint` / `zk_dream` / `zk_stats` / `zk_use`）以及笔记本
 `.zk/config.toml` 的 `[alias]` 派生的 `zk_<别名>` 工具：
 参数 schema、输出 schema、render、每个工具自己的 `ensureNotebook` 与参数校验。
@@ -30,7 +30,7 @@
 
 `skillFirst` 默认关闭，保存后须重载插件或重启 DSH。开启需宿主支持逐步工具选择和技能加载（例如 DSH 0.2.2-rc.5）；能力不足时不开放内置工具。需要直接使用内置工具时可关闭此设置并重载。
 
-先调用 `skill({ name: "zdiary" })`。宿主确认成功加载本插件的技能后，下一步才会显示 `zdiary_open`。按技能指引用 `tier` 选档，例如 `zdiary_open({ tier: "read_write" })`；返回值也用 `tier`。三个档位是 `read`（5 个工具）、`read_write`（12 个工具）和 `all`（全部 17 个内置工具）。
+先调用 `skill({ name: "zdiary" })`。宿主确认成功加载本插件的技能后，下一步才会显示 `zdiary_open`。按技能指引用 `tier` 选档，例如 `zdiary_open({ tier: "read_write" })`；返回值也用 `tier`。三个档位是 `read`（5 个工具）、`read_write`（13 个工具）和 `all`（全部 18 个内置工具）。
 
 档位从下一步起生效，同一会话只升不降。选档只改变工具可见性，不执行笔记操作，也不是权限控制；周审需要强制只读时，由宿主限制写入工具。原工具的参数、返回格式与业务守卫不变，别名仍由 `aliasTools` 单独控制。
 
@@ -50,7 +50,7 @@ LEAN 模板加一列 `{{metadata.id}}`，`parseLeanList` 的定长字段从 11 �
 相似标题继续只作 warning，不升级为去重方案。
 
 **Alias tools（`zk_<别名>`）.** 默认**不注册**：`aliasTools` 为 false 时 `buildTools` 连 `.zk/config.toml` 都不读，
-内置工具固定 17 个。别名是 `$SHELL -c` 的任意命令，注册成工具等于把它交到模型手里，所以要人显式打开
+内置工具固定 18 个。别名是 `$SHELL -c` 的任意命令，注册成工具等于把它交到模型手里，所以要人显式打开
 （设置页「工具」组的复选框，或 `zk-kit config set aliasTools=true`，只认 `true`；拼错的值归一化成 false 并在 `config set` 时回显）。
 打开后，插件加载时读所有已配置笔记本的 `.zk/config.toml`，把 `[alias]` 表里未注释的键注册成工具；
 同名只取第一本。工具名用下划线而不是点号：DSH 的 function-name 契约是 `[A-Za-z0-9_-]`（`zk.lucky` 会被 provider 拒绝）。
@@ -173,6 +173,39 @@ YAML 独有的转义（`\N`、`\_`）不是合法 JSON，退回「去掉引号�
 `⚠️ 疑似已有：标题（path，0.72）`。阈值与 `zk_lint` 的 `similarTitles` 是同一份实现（`lib/similar.ts`），
 两边分数逐条一致；**只提示、不阻断、不自动 `zk_link`、不改标题** —— 误报会挡住正常写作，合并与否仍由 agent 判断。
 精确同名仍走上面的硬查重（`similar` 里不会重复报），不同目录不比，归档不参与。
+**批量写（`zk_batch`）.** 一批 10–20 条「新建 + 追加 + 加链」逐条调用时，贵的是**轮次**不是 IO：
+`zk_new` 每条值一次全库扫描（`createNote` 的 dedup 快照）加一个 `zk new` 子进程，445 篇的库扫一遍是毫秒级。
+`zk_batch` 把 `ops` 收成一个数组，全批共用一次 `scanNotes`（含归档）—— `createNote` 的 `scan` 参数直接返回那份快照，
+一条扫描喂 N 条新建。`append` / `link` / `daily` 复用现有写路径（`appendToNote` / `linkNotes` / `appendDaily`），
+它们本来就 `markIndexDirty`，不额外起索引。
+
+需先初始化笔记本（设置页或 `zk-kit init`）。默认 `dry_run: true`：不写笔记、不创建或补齐笔记本配置和模板；
+扫描时 zk 仍可刷新索引。逐条返回 `ready` / `unverified` / `blocked` / `skipped`；遇到检查异常也可返回 `failed`。
+预演会追踪前序新建的确定路径，用于后续追加、加链与撞名判断；标题式链接和依赖未知路径的操作标为 `unverified`，执行时才核实。
+
+落盘必须显式传 `dry_run: false`、原顺序的 `ops`，以及预演返回的 `stamp`（作为 `expect_stamp`）。
+戳绑定笔记本、写入配置、操作及扫描快照（路径、标题、ID、修改时间、标签）；不匹配整批拒绝，需重新预演。
+限额截断或扫描发现笔记解析异常时不发戳、不写笔记。校验不是文件锁：校验后仍可能有并发写入。
+
+写前硬拒（`blocked`，不落盘）：
+- 正文第一行就是自己起的 `## 标题` —— 模板的 `## Content` / `## Key claims` 槽必然空着（根因见 `lib/sections.ts` 头注释）。
+  判据与它对齐：第一行是模板自己的槽或中性小节（`## Summary` / `## Links`）时不算错位，不拦。
+- 标签与库里已有标签**只差大小写**（`similarTags` 的 `kind: 'case'`）—— 无歧义，直接给出已有写法。
+- 库里已有同标题（flat 全库 / layered 同目录，口径抄 `createNote` 的 `dupCheck`）、`name` 撞了已有文件名。
+  对预演时可确定的冲突，预演就报，不等落盘才失败。
+- 本批内已经出现过同标题 —— 只跳这一条（`skipped`），其余照建。
+
+只警告不拦：标签互为包含或字符相近（`kind: 'similar'`，`#AI记忆` ⊃ `#记忆` 可能是两件事）。
+与 `zk_new` 的 `tagHints` 同一口径 —— 新标签本身是正常写作，判据不够硬的近义不该硬拒。
+
+落盘语义：每条单独报 `items[i]`，一条失败不影响其他条；新建后的 `links` 失败降级成 `warnings`（同 `zk_new`）；
+建完再用 `emptyTemplateSections` 后置复核一次，闸门漏掉的形状会在 warnings 里显形（提醒把判据补进 `lib/batch-gate.ts`）。
+
+**不做**：`rename` / `supersede` 不进批（两段式确认 + 重写入链，批量里出错半径太大）；不做断点续跑
+（10–20 条这个尺度重跑一次 `dry_run` 就看到全部结论）；不做跨调用缓存（判定结论缓存只会静默过期）。
+**已知代价**：带 `name` 的新建在 `createNote` 里各触发一次 `refreshIndexQuietly`（`zk-kit-core` 的既有行为）；
+让它整批只刷一次需要给 core 加参数，属于单独一轮。
+
 **读取交给宿主。** 不提供 `zk_read`：DSH 原生 `read` 已经处理行号、分页、沙箱与 read-before-write。
 `zk_search` / `zk_query` 的每条笔记、`zk_new` / `zk_daily` 的返回都带 `absPath`（相对笔记本的 `path` 仍在，
 双链与 `zk_*` 参数用得上），模型直接把 `absPath` 传给 `read`；根目录 meta 文件（`MEMORY.md` / `USER.md`）

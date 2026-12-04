@@ -4,7 +4,7 @@
  *
  * 这不是单元测试（见 test/），而是「装进 DSH 之前最后一道门」：
  *   · dist 里的插件能被 apply；
- *   · 17 个内置工具能注册、能执行、能渲染（zk_context / zk_memory_report 也执行一次；`[alias]` 别名工具按配置另行追加）；
+ *   · 18 个内置工具能注册、能执行、能渲染（zk_context / zk_memory_report 也执行一次；`[alias]` 别名工具按配置另行追加）；
  *   · 8 条设置路由 + 4 条只读路由能工作（走真实的 http 请求；/install 只验非法版本，不联网下载）。
  *
  *   ZK_BIN=/path/to/zk bun run smoke
@@ -94,7 +94,7 @@ for (const tool of tools) checkSchema(tool.output.schema, `${tool.name}.output.s
 
 console.log('工具：' + tools.map((t) => t.name).join(', '))
 console.log('路由：' + [...routes.keys()].join(', '))
-if (tools.length !== 17) throw new Error('工具数量不对：' + tools.length)
+if (tools.length !== 18) throw new Error('工具数量不对：' + tools.length)
 // 8 条设置页路由 + 4 条只读路由（view / feed.xml / api/notes / api/note）
 if (routes.size !== 12) throw new Error('路由数量不对：' + routes.size)
 
@@ -110,6 +110,15 @@ const call = async (name: string, args: unknown) => {
 const created = await call('zk_new', { title: '冒烟测试笔记', body: '这是冒烟测试写进去的正文。', tags: ['smoke'] })
 if (!fs.existsSync(String(created.absPath))) throw new Error('笔记没落盘：' + created.absPath)
 if (String(created.absPath) !== path.join(notebook, String(created.path))) throw new Error('zk_new 的 absPath 与 notebook + path 对不上')
+const batchOps = [
+  { op: 'new', title: '批量冒烟笔记', name: 'smoke-batch', body: '批量正文。' },
+  { op: 'append', path: 'notes/smoke-batch.md', text: '批量追加。' },
+]
+const batchPlan = await call('zk_batch', { ops: batchOps })
+const batchPath = path.join(notebook, 'notes/smoke-batch.md')
+if ((batchPlan.counts as { ready: number }).ready !== 2 || fs.existsSync(batchPath)) throw new Error('批量预演计划不对或改了笔记')
+const batchDone = await call('zk_batch', { ops: batchOps, dry_run: false, expect_stamp: batchPlan.stamp })
+if ((batchDone.counts as { ok: number }).ok !== 2 || !fs.readFileSync(batchPath, 'utf8').includes('批量追加。')) throw new Error('批量写入没有按顺序落盘')
 // 记忆写工具默认预演，且预演绝不改盘
 const memFile = path.join(notebook, 'MEMORY.md')
 const memBefore = fs.existsSync(memFile) ? fs.readFileSync(memFile, 'utf8') : null
@@ -360,7 +369,7 @@ const retried = await fetch(base + '/settings', {
 })
 if (!retried.ok) throw new Error('带最新 stamp 的保存失败了：HTTP ' + retried.status)
 const saved = await retried.json() as { config?: { skillFirst?: boolean }; warn?: string }
-if (saved.config?.skillFirst !== true || !saved.warn?.includes('重载插件') || tools.length !== 17) {
+if (saved.config?.skillFirst !== true || !saved.warn?.includes('重载插件') || tools.length !== 18) {
   throw new Error('技能优先没有保存为启动配置：' + JSON.stringify(saved))
 }
 console.log('[POST /settings] 过期 stamp = 409 ✓ · 最新 stamp 重存 ✓')

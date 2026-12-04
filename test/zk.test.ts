@@ -278,7 +278,7 @@ describe('技能优先的宿主注册', () => {
     const agent = { id: 'skill-first-read-write' }
     const other = { id: 'skill-first-read-write-other' }
     const expected = ['zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_context',
-      'zk_use', 'zk_new', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede', 'zk_rename']
+      'zk_use', 'zk_new', 'zk_batch', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede', 'zk_rename']
     const visible = ['zdiary_open', ...expected].sort()
     store.writeConfig({ skillFirst: true })
     const host = await mount()
@@ -2631,10 +2631,10 @@ describe('daily', () => {
 })
 
 describe('tools', () => {
-  it('17 个工具，参数校验拒绝坏输入', () => {
+  it('18 个工具，参数校验拒绝坏输入', () => {
     const defs = toolsFeature.buildTools()
     expect(defs.map((d) => d.name)).toEqual([
-      'zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_new', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede',
+      'zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_new', 'zk_batch', 'zk_daily', 'zk_append', 'zk_link', 'zk_supersede',
       'zk_rename',
       'zk_context', 'zk_memory_write', 'zk_memory_report', 'zk_lint', 'zk_dream', 'zk_stats', 'zk_use',
     ])
@@ -2889,6 +2889,267 @@ describe('tools', () => {
   })
 })
 
+describe('zk_batch', () => {
+  const signal = AbortSignal.timeout(60_000)
+  const batch = () => toolsFeature.buildTools().find((d) => d.name === 'zk_batch')!
+  const call = async (args: Record<string, unknown>) => await batch().execute(args, { signal }) as Record<string, unknown>
+  type Item = { index: number; op: string; status: string; path: string; message: string; warnings: string[] }
+  const itemsOf = (value: Record<string, unknown>) => value.items as Item[]
+  const render = (value: Record<string, unknown>) => batch().output.render({}, value)[0].text
+  const commit = async (ops: Array<Record<string, unknown>>) => {
+    const plan = await call({ ops })
+    return call({ ops, dry_run: false, expect_stamp: plan.stamp })
+  }
+  beforeEach(async () => { await notebookLib.ensureNotebook(cfg) })
+
+  it('未初始化时预演不建库；已初始化时预演不补模板', async () => {
+    const fresh = path.join(home, 'batch-uninitialized')
+    const ops = [{ op: 'new', title: '不创建' }]
+    store.writeConfig({ notebooks: { ...cfg.notebooks, fresh: { path: fresh, structure: 'flat' } }, active: 'fresh' })
+    try {
+      await expect(call({ ops })).rejects.toThrow(/先初始化/)
+      expect(fs.existsSync(fresh)).toBe(false)
+    } finally { store.writeConfig({ notebooks: cfg.notebooks, active: cfg.active }) }
+    const template = path.join(notebook, '.zk', 'templates', 'daily.md')
+    const previous = fs.readFileSync(template)
+    fs.unlinkSync(template)
+    try {
+      await call({ ops })
+      expect(fs.existsSync(template)).toBe(false)
+    } finally { fs.writeFileSync(template, previous) }
+  })
+
+  it('落盘必须提供当前计划的戳；不能换操作后复用', async () => {
+    const ops = [{ op: 'new', title: '批确认' }]
+    const plan = await call({ ops })
+    for (const expect_stamp of [undefined, '']) {
+      await expect(call({ ops, dry_run: false, ...(expect_stamp === undefined ? {} : { expect_stamp }) })).rejects.toThrow(/expect_stamp/)
+    }
+    await expect(call({ ops: [{ ...ops[0], body: '未预演的内容' }], dry_run: false, expect_stamp: plan.stamp })).rejects.toThrow(/重跑|预演/)
+    expect(await zk.searchNotes(cfg, { query: '批确认' })).toHaveLength(0)
+  })
+
+  it('笔记解析不全时不签发新戳，也拒绝带旧戳落盘', async () => {
+    const ops = [{ op: 'new', title: '批不完整扫描' }]
+    const plan = await call({ ops })
+    const broken = path.join(notebook, 'notes', 'batch-malformed.md')
+    fs.writeFileSync(broken, '---\ntags: [missing bracket\n---\n# Broken\n')
+    try {
+      await expect(call({ ops })).rejects.toThrow(/扫描不完整/)
+      // 重新制造一次解析告警，避免索引重用上一轮的结果。
+      fs.appendFileSync(broken, '\nchanged\n')
+      await expect(call({ ops, dry_run: false, expect_stamp: plan.stamp })).rejects.toThrow(/扫描不完整/)
+    } finally { fs.unlinkSync(broken) }
+  })
+
+  it('篇数和修改时间不变的改名也会让旧戳失效', async () => {
+    const made = itemsOf(await commit([{ op: 'new', title: '批改名戳', name: 'batch-rename-stamp' }]))[0]!
+    const ops = [{ op: 'new', title: '批改名戳计划' }]
+    const plan = await call({ ops })
+    const old = path.join(notebook, made.path)
+    const renamed = old.replace(/\.md$/, '-renamed.md')
+    fs.renameSync(old, renamed)
+    try {
+      await expect(call({ ops, dry_run: false, expect_stamp: plan.stamp })).rejects.toThrow(/预演之后变过/)
+    } finally { fs.renameSync(renamed, old) }
+  })
+
+  it('默认 dry_run：只出计划不改笔记，stamp 能带回落盘那一步', async () => {
+    const titleA = '批预演甲'
+    const titleB = '批预演乙'
+    const plan = await call({ ops: [{ op: 'new', title: titleA, body: '正文甲' }, { op: 'new', title: titleB, body: '正文乙' }] })
+    expect(plan.dryRun).toBe(true)
+    expect(plan.counts).toMatchObject({ total: 2, ready: 2, blocked: 0, skipped: 0, ok: 0, failed: 0 })
+    expect(itemsOf(plan).every((item) => item.status === 'ready')).toBe(true)
+    expect(typeof plan.stamp).toBe('string')
+    expect(lossyPaths(plan)).toEqual([])
+    // 预演没碰磁盘：库里还是搜不到
+    const hits = await zk.searchNotes(cfg, { query: titleA, limit: 5 })
+    expect(hits).toHaveLength(0)
+    expect(render(plan)).toContain('没改笔记')
+
+    const done = await call({
+      dry_run: false,
+      expect_stamp: plan.stamp,
+      ops: [{ op: 'new', title: titleA, body: '正文甲' }, { op: 'new', title: titleB, body: '正文乙' }],
+    })
+    expect(done.dryRun).toBe(false)
+    expect(itemsOf(done).map((item) => item.status)).toEqual(['ok', 'ok'])
+    for (const item of itemsOf(done)) expect(fs.existsSync(path.join(notebook, item.path))).toBe(true)
+  })
+
+  it('预演之后库变过就整批拒绝（expect_stamp 不匹配）', async () => {
+    const plan = await call({ ops: [{ op: 'new', title: '批戳甲', body: '正文' }] })
+    // 模拟「预演之后有人建了一篇」：stamp 自然变
+    await commit([{ op: 'new', title: '批戳中间插一条', body: '正文' }])
+    await expect(call({
+      dry_run: false,
+      expect_stamp: plan.stamp,
+      ops: [{ op: 'new', title: '批戳甲', body: '正文' }],
+    })).rejects.toThrow(/预演之后变过/)
+  })
+
+  it('闸门：正文第一行自己起 ## 标题就硬拒，且不落盘', async () => {
+    const plan = await call({
+      ops: [
+        { op: 'new', title: '批空槽甲', body: '## 一句话\n\n正文写在这里' },
+        { op: 'new', title: '批空槽乙', body: '正文先写，后面再起小节\n\n## 补充\n\n更多' },
+      ],
+    })
+    const [blocked, passed] = itemsOf(plan)
+    expect(blocked!.status).toBe('blocked')
+    expect(blocked!.message).toContain('模板的内容槽')
+    // 不是第一行的小节不算错位（sections.ts 的判据同样只看内容槽空不空）
+    expect(passed!.status).toBe('ready')
+
+    const done = await commit([{ op: 'new', title: '批空槽甲', body: '## 一句话\n\n正文写在这里' }])
+    expect(itemsOf(done)[0]!.status).toBe('blocked')
+    expect(await zk.searchNotes(cfg, { query: '批空槽甲', limit: 5 })).toHaveLength(0)
+  })
+
+  it('闸门放行条与 sections.ts 对齐：正文第一行是模板自己的槽不算错位', async () => {
+    const body = '## Content\n\n正文\n\n## Links\n\n- 无'
+    expect(sectionsLib.emptyTemplateSlots(body)).toHaveLength(0)
+    const plan = await call({ ops: [{ op: 'new', title: '批槽放行', body }] })
+    expect(itemsOf(plan)[0]!.status).toBe('ready')
+    const done = await call({ dry_run: false, expect_stamp: plan.stamp, ops: [{ op: 'new', title: '批槽放行', body }] })
+    const made = itemsOf(done)[0]!
+    expect(made.status).toBe('ok')
+    // 后置复核也不该再报空槽
+    expect(made.warnings.some((warning) => warning.includes('模板小节仍空着'))).toBe(false)
+  })
+
+  it('标签闸门：只差大小写硬拒，互为包含只警告', async () => {
+    await commit([{ op: 'new', title: '批标签样板', body: '正文', tags: ['BatchTagCase', '记忆'] }])
+    const plan = await call({
+      ops: [
+        { op: 'new', title: '批标签甲', body: '正文', tags: ['batchtagcase'] },
+        { op: 'new', title: '批标签乙', body: '正文', tags: ['AI记忆'] },
+      ],
+    })
+    const [blocked, warned] = itemsOf(plan)
+    expect(blocked!.status).toBe('blocked')
+    expect(blocked!.message).toContain('只差大小写')
+    expect(blocked!.message).toContain('#BatchTagCase')
+    // #AI记忆 ⊃ #记忆：可能有歧义，只警告
+    expect(warned!.status).toBe('ready')
+    expect(warned!.warnings.join()).toContain('标签近义（不拦）')
+  })
+
+  it('批内同标题只跳那一条；库里已有的同标题在预演就拦下', async () => {
+    const plan = await call({
+      ops: [
+        { op: 'new', title: '批重标题', body: '正文一' },
+        { op: 'new', title: '批重标题', body: '正文二' },
+      ],
+    })
+    expect(itemsOf(plan).map((item) => item.status)).toEqual(['ready', 'skipped'])
+    expect(itemsOf(plan)[1]!.message).toContain('第 1 条同标题')
+
+    await commit([{ op: 'new', title: '批库重标题', body: '正文' }])
+    const again = await call({ ops: [{ op: 'new', title: '批库重标题', body: '正文' }] })
+    // 预演就报，不用等落盘才失败
+    expect(itemsOf(again)[0]!.status).toBe('blocked')
+    expect(itemsOf(again)[0]!.message).toContain('同名笔记已存在')
+  })
+
+  it('单条失败不拖垮整批：坏条 blocked，好条照建', async () => {
+    const done = await commit([
+      { op: 'append', path: 'notes/根本没有这篇.md', text: 'x' },
+      { op: 'new', title: '批容错甲', body: '正文' },
+      { op: 'append' },
+      { op: 'new', title: '批容错乙', body: '正文' },
+    ])
+    expect(itemsOf(done).map((item) => item.status)).toEqual(['blocked', 'ok', 'blocked', 'ok'])
+    // op 枚举不认识的取值在参数校验就被拒（整次调用报错，不会走到这里）
+    await expect(call({ ops: [{ op: 'nope' }] })).rejects.toThrow(/只能是/)
+  })
+
+  it('预演跟踪新建路径：后续追加、加链与撞名都与执行一致', async () => {
+    const ops = [
+      { op: 'new', title: '批路径甲', name: 'batch-flow-a.md', body: '正文' },
+      { op: 'append', path: './notes/batch-flow-a.md', text: '批内追加' },
+      { op: 'new', title: '批路径乙', name: 'batch-flow-b', body: '正文' },
+      { op: 'link', from: 'notes/batch-flow-a.md', to: 'notes/batch-flow-b.md' },
+      { op: 'new', title: '批路径撞名', name: 'batch-flow-a' },
+      { op: 'link', from: 'notes/batch-flow-a.md', to: 'Not an explicit path' },
+    ]
+    const plan = await call({ ops })
+    expect(itemsOf(plan).map((item) => item.status)).toEqual(['ready', 'ready', 'ready', 'ready', 'blocked', 'unverified'])
+    expect(itemsOf(plan)[0]!.path).toBe('notes/batch-flow-a.md')
+    expect(fs.existsSync(path.join(notebook, 'notes/batch-flow-a.md'))).toBe(false)
+    const done = await call({ ops, dry_run: false, expect_stamp: plan.stamp })
+    expect(itemsOf(done).slice(0, 5).map((item) => item.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'blocked'])
+    const appended = fs.readFileSync(path.join(notebook, 'notes/batch-flow-a.md'), 'utf8')
+    expect(appended).toContain('批内追加')
+    expect(appended).toContain('[[notes/batch-flow-b]]')
+  })
+
+  it('append / link / daily 在同一批里按顺序生效', async () => {
+    const plan = await call({
+      ops: [
+        { op: 'new', title: '批流水甲', body: '正文' },
+        { op: 'daily', entry: '今天做了一件小事' },
+      ],
+    })
+    const items = itemsOf(plan)
+    expect(items[0]!.status).toBe('ready')
+    expect(items[1]!.status).toBe('unverified')
+
+    const done = await commit([
+      { op: 'new', title: '批流水乙', body: '正文' },
+      { op: 'daily', entry: '流水记录一条' },
+      { op: 'link', from: '批流水乙（待补路径）', to: '批流水乙' },
+    ])
+    expect(itemsOf(done)[0]!.status).toBe('ok')
+    expect(itemsOf(done)[1]!.status).toBe('ok')
+    // link 的 from 写错 → 单条 blocked，不影响前面两条
+    expect(itemsOf(done)[2]!.status).toBe('blocked')
+  })
+
+  it('layered：同标题不同目录允许，同目录硬拒（与 createNote 的 dupCheck 同口径）', async () => {
+    const layeredDir = path.join(home, 'batch-layered')
+    store.writeConfig({
+      notebooks: { default: { path: notebook, structure: 'flat' }, work: { path: layeredDir, structure: 'layered' } },
+      active: 'work',
+      notesDir: 'notes',
+      dailyDir: 'journal',
+      defaultTags: ['default'],
+    })
+    try {
+      const tool = toolsFeature.buildTools(() => layeredDir).find((d) => d.name === 'zk_batch')!
+      const run = async (args: Record<string, unknown>) => await tool.execute(args, { signal }) as Record<string, unknown>
+      await notebookLib.ensureNotebook(store.config(layeredDir))
+      const commitLayered = async (ops: Array<Record<string, unknown>>) => {
+        const plan = await run({ ops })
+        return run({ ops, dry_run: false, expect_stamp: plan.stamp })
+      }
+      const first = await commitLayered([{ op: 'new', title: '批分层甲', type: 'source', body: '正文' }])
+      expect(itemsOf(first)[0]!.status).toBe('ok')
+      expect(itemsOf(first)[0]!.path.startsWith('notes/sources/')).toBe(true)
+      // 同目录同标题：预演就拦下来
+      const same = await run({ ops: [{ op: 'new', title: '批分层甲', type: 'source', body: '正文' }] })
+      expect(itemsOf(same)[0]!.status).toBe('blocked')
+      // 不同目录同标题：layered 允许（createNote 只查同目录），这里不能把 flat 的口径套上去
+      const other = await commitLayered([{ op: 'new', title: '批分层甲', type: 'concept', body: '正文' }])
+      expect(itemsOf(other)[0]!.status).toBe('ok')
+      expect(itemsOf(other)[0]!.path.startsWith('notes/concepts/')).toBe(true)
+    } finally {
+      store.writeConfig({ notebooks: { default: { path: notebook, structure: 'flat' } }, active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal', defaultTags: ['default'] })
+    }
+  })
+
+  it('输出能无损 JSON，且 op 枚举与参数校验共用一份 schema', async () => {
+    const value = await call({ ops: [] }).catch((err: Error) => err)
+    expect(value).toBeInstanceOf(Error)
+    expect(String((value as Error).message)).toContain('ops 不能为空')
+    const one = await call({ ops: [{ op: 'append' }] })
+    expect(lossyPaths(one)).toEqual([])
+    expect(itemsOf(one)[0]!.status).toBe('blocked')
+    expect(toolLib.validateArgs(batch().parameters, { ops: [{ op: 'nope' }] }).length).toBe(1)
+  })
+})
+
 describe('alias config', () => {
   test('只认 [alias] 段：上方注释进说明、注释掉的别名不算、非法工具名跳过', () => {
     const text = [
@@ -3002,7 +3263,7 @@ describe('alias tools', () => {
     }
   })
 
-  it('开关默认关：[alias] 里有条目也不注册成工具，内置工具仍是 17 个', async () => {
+  it('开关默认关：[alias] 里有条目也不注册成工具，内置工具仍是 18 个', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zdiary-alias-off-'))
     try {
       store.writeConfig({
@@ -3027,7 +3288,7 @@ describe('alias tools', () => {
 
       const defs = toolsFeature.buildTools(() => dir)
       expect(defs.map((d) => d.name)).not.toContain('zk_lucky')
-      expect(defs).toHaveLength(17)
+      expect(defs).toHaveLength(18)
     } finally {
       store.writeConfig({ notebooks: { default: { path: notebook, structure: 'flat' } }, active: 'default', zkPath: zkBin, notesDir: 'notes', dailyDir: 'journal', defaultTags: ['default'], aliasTools: false })
       fs.rmSync(dir, { recursive: true, force: true })
