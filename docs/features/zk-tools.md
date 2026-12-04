@@ -356,6 +356,11 @@ flat（没有 `## Events`）要求 `## HH:MM`，顺序检查跨全文。时间�
 候选的 `lead` 是 frontmatter 之后第一段正文（200 字内）—— 不是 zk 的 `lead`（那只是标题行）；
 `citedBy` 是同一次 `zk graph` 得到的入链来源前 5 条。给 agent 的是可重放的上下文（谁引了它、摘要是什么），
 不是「这条该晋升」的结论。
+**出参按角色收窄。** 完整候选字段（`type` / `authority` / `tags` / `created` / `lead` / `cited` / `citedBy` /
+`dailyMentions` / `daysMentioned` / `lastMentioned`）只在 `newNotes` 里给一遍：`alreadyPromoted` 只带
+`title` / `path` / `promotedBy`，`backlog` 只带 `title` / `path` / `cited`，`auditSamples` 只带 `title` / `path`。
+同一份 14 字段的 shape 复制四遍，光 schema 就是 ~1.7k 字符，而 SDK 每一步都进系统提示；要完整字段的只有候选表一张。
+`lib/dream.ts` 的返回值不变，收窄只发生在工具边界（`zk_dream` 的 `run` 里投影）。
 **记忆余量与退役材料。** 结果的 `memory` 与注入同一口径：`words` 是内容词（含「记忆已用」提示行），
 `personaWords` 是整段人格注入量，`totalWords` 含人格 / 框 / 做梦提醒 / notice，
 `headroom = budget - (totalWords - personaWords)` 可以为负 —— 只报内容词等于说

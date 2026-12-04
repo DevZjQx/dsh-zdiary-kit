@@ -2774,6 +2774,16 @@ describe('tools', () => {
     expect(sum(defs.map((d) => d.name))).toBeLessThanOrEqual(46_000)
   })
 
+  it('zk_dream 出参按角色收窄：14 字段的候选 shape 只声明一次', () => {
+    const dream = toolsFeature.buildTools().find((d) => d.name === 'zk_dream')!
+    const props = dream.output.schema.properties as Record<string, { items: { required?: string[] } }>
+    // 完整候选字段只在 newNotes 里；另外三张表各用一份窄形状（schema 每步都进系统提示）
+    expect(props.newNotes.items.required).toHaveLength(14)
+    expect(props.alreadyPromoted.items.required).toEqual(['title', 'path', 'promotedBy'])
+    expect(props.backlog.items.required).toEqual(['title', 'path', 'cited'])
+    expect(props.auditSamples.items.required).toEqual(['title', 'path'])
+  })
+
   it('17 个工具，参数校验拒绝坏输入', () => {
     const defs = toolsFeature.buildTools()
     expect(defs.map((d) => d.name)).toEqual([

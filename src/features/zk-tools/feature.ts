@@ -60,6 +60,9 @@ const errorText = (err: unknown): string => {
   return typeof hint === 'string' && hint ? `${err.message}（${hint}）` : err.message
 }
 
+/** 三个预演型工具（supersede / rename / memory_write）共用一句：写不写盘只看 dry_run，别各写一套 */
+const dryRunParam = (): SchemaNode => S.bool('true（默认）= 只预演、返回影响清单，不写文件；false = 真的执行')
+
 /** zk_memory_report 的 band 标签：never 只表示「没观测到命中」，不是「从未读过」 */
 const BAND_LABEL: Record<MemoryBand, string> = { hot: '热', warm: '温', cold: '冷', never: '未观测到命中' }
 
@@ -456,6 +459,21 @@ const DREAM_CANDIDATE = objSchema({
   daysMentioned: { type: 'number' },
   lastMentioned: { type: 'string' },
 }, ['title', 'path', 'type', 'authority', 'tags', 'created', 'lead', 'cited', 'citedBy', 'promoted', 'promotedBy', 'dailyMentions', 'daysMentioned', 'lastMentioned'])
+/**
+ * 另外三张表各用一份窄形状：晋升过的只要「谁提的」，积压只要被引数，审计抽样只要指路。
+ * 14 字段的候选 shape 复制四遍会白占 ~1.7k 字符，而 schema 每步都进系统提示；
+ * 要完整字段（tags / citedBy / lead）的只有 newNotes 一张表。
+ */
+const DREAM_PROMOTED = objSchema(
+  { title: { type: 'string' }, path: { type: 'string' }, promotedBy: { type: 'string', enum: ['link', 'title', ''] } },
+  ['title', 'path', 'promotedBy'],
+)
+const DREAM_BACKLOG = objSchema(
+  { title: { type: 'string' }, path: { type: 'string' }, cited: { type: 'number' } },
+  ['title', 'path', 'cited'],
+)
+/** 只需指回原文的清单（审计抽样）：与 lint 的条目同形，复用同一份声明 */
+const DREAM_SAMPLE = LINT_ENTRY
 /** frontmatter 解析失败：这些笔记不在索引里，所以单列一桶（path 相对笔记本，不带 title） */
 const LINT_PARSE = objSchema(
   {
@@ -1151,12 +1169,11 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
     t({
       name: 'zk_new',
       description:
-        '新建一篇笔记（zk 生成文件名、套模板、写索引）。写前先 zk_search 查重；标题重复默认报错，循环写传 on_conflict: "skip" 则把已有那篇返回（created: false）。' +
-        'layered 不给 dir 就按 type 落到 notes/sources 之类；两者都没有、或 dir 不在任何 group 里都会报错，不会默默建到 notes/ 根。' +
-        '中文标题默认生成很长的拼音文件名；要短文件名传 name（8–14 字中文短语 / 英文小写短横线名），只换文件名、不动标题正文。' +
-        'tags 写成 #hashtag；links 里的目标追加成 wiki 双链。' +
-        '归档里有同名旧结论不会拦但会一并返回：先读它，别把同一个错误结论重新提出来。' +
-        '根目录 meta 文件与 raw/ 不能写。',
+        '新建一篇笔记（zk 生成文件名、套模板、写索引）。写前先 zk_search 查重；标题重复默认报错，循环写传 on_conflict: "skip" 则返回已有那篇（created: false）。' +
+        'layered 不给 dir 就按 type 落位；两者都没有、或 dir 不在任何 group 里都报错，不会默默建到 notes/ 根。' +
+        '中文标题默认是长拼音文件名；要短名传 name（8–14 字中文短语 / 英文短横线名），只换文件名、不动标题正文。' +
+        'links 追加成 wiki 双链；根目录 meta 与 raw/ 不能写。' +
+        '归档里的同名旧结论不拦但会一并返回：先读它，别把同一个错误结论重新提出来。',
       parameters: {
         type: 'object',
         properties: {
@@ -1420,13 +1437,13 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
         '在两篇笔记之间建立 wiki 双链：把 [[目标]] 追加到来源笔记末尾，已存在不重复添加。' +
         '目标可以给相对路径，也可以给标题；根目录 meta 文件不作为来源或目标。' +
         '目标必须已经存在：路径按文件找（补一次 .md，wiki 链写的是不带后缀的 stem），' +
-        '标题按整串相等匹配；对不上直接报「找不到」，不会退化成全文检索链到别的笔记。',
+        '标题按整串相等匹配；对不上不会退化成全文检索链到别的笔记 —— 默认返回 ok:false 让循环继续，strict: true 才抛。',
       parameters: {
         type: 'object',
         properties: {
           from: S.str('来源笔记的相对路径'),
           to: S.str('目标笔记：相对路径或标题'),
-          strict: S.bool('false（默认）= 目标找不到时返回 ok:false，让循环继续；true = 直接抛错'),
+          strict: S.bool('目标找不到时是否直接抛错（默认 false：返回 ok:false，让循环继续）'),
         },
         required: ['from', 'to'],
         additionalProperties: false,
@@ -1479,7 +1496,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
           path: S.str('要废弃的笔记（相对路径）'),
           by: S.str('替代它的笔记（相对路径或标题）；不给 = 只废弃、没有接班人'),
           reason: S.str('为什么废弃（一句话、单行；写进归档 frontmatter，≤200 字）'),
-          dry_run: S.bool('true（默认）= 只出清单不改文件；false = 真的执行'),
+          dry_run: dryRunParam(),
         },
         required: ['path'],
         additionalProperties: false,
@@ -1563,7 +1580,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
         properties: {
           path: S.str('要改名的笔记（当前相对路径）'),
           to: S.str('新路径：相对笔记本；只给文件名 = 留在原目录；以 / 结尾 = 放进那个目录并保留原文件名'),
-          dry_run: S.bool('true（默认）= 只出清单不改文件；false = 真的执行'),
+          dry_run: dryRunParam(),
         },
         required: ['path', 'to'],
         additionalProperties: false,
@@ -1797,7 +1814,7 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
           entry: S.str('完整条目正文，与 AGENTS.md 模板同口径，例：' +
             '`- 结论（2026-11-12）[[notes/sources/来源笔记.md]]`；' +
             '[[来源]] 用笔记本根相对路径（标题式在索引没扫全时会被拒）；插件不改一个字'),
-          dry_run: S.bool('true（默认）= 只预演、不改盘；false = 真的写'),
+          dry_run: dryRunParam(),
           expect_stamp: S.str('可选：预演返回的 stamp，带回来挡并发改动'),
         },
         required: ['entry'],
@@ -1898,7 +1915,6 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
       description:
         '只读 MEMORY 报告：列出现行条目的日期 / 词数 / 来源状态，以及 search/query/recall 的观测命中。' +
         '热 = 7 天内命中，温 = 30 天内，冷 = 更早命中；never = 条目超过 30 天且未观测到命中。' +
-        '观测关闭或数据不可用时不分档、不报最后命中日期。' +
         '命中只表示检索结果包含来源，不代表条目被使用或阅读；淘汰与退役仍看 zk_context / zk_dream。' +
         '直接路径不调用 zk；需要解析其他链接时最多一次有上限的扫描，无法确认的来源标为未知。',
       parameters: {
@@ -2139,8 +2155,8 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
             backlog: { type: 'number' },
           }, ['window', 'daily', 'candidates', 'rejected', 'looseEnds', 'promoted', 'backlog']),
           newNotes: { type: 'array', items: DREAM_CANDIDATE },
-          alreadyPromoted: { type: 'array', items: DREAM_CANDIDATE },
-          backlog: { type: 'array', items: DREAM_CANDIDATE },
+          alreadyPromoted: { type: 'array', items: DREAM_PROMOTED },
+          backlog: { type: 'array', items: DREAM_BACKLOG },
           rejected: {
             type: 'array',
             items: objSchema({ title: { type: 'string' }, path: { type: 'string' }, reason: { type: 'string' } }, ['title', 'path', 'reason']),
@@ -2200,15 +2216,24 @@ function buildToolGroups(workspaceOf: WorkspaceOf = () => processWorkspace()) {
             },
           }, ['total', 'unverified', 'entries']),
           /** 15.2：仅在召回信号生效时出现；固定比例、与分数无关的窗口外抽样 */
-          auditSamples: { type: 'array', items: DREAM_CANDIDATE },
+          auditSamples: { type: 'array', items: DREAM_SAMPLE },
         }, ['notebook', 'windowDays', 'since', 'truncated', 'completeness', 'scanLimit', 'graphSkipped', 'graphBudget', 'missingId', 'memory', 'counts', 'newNotes', 'alreadyPromoted', 'backlog', 'rejected', 'topCited', 'dailyLooseEnds', 'retireCandidates']),
       },
       async run(args, env) {
         const cfg = configFor(env.workspace, env.sessionId)
         await ensureNotebook(cfg, env.signal)
-        return dreamNotebook(cfg, { days: args.days === undefined ? undefined : Number(args.days) }, env.signal)
+        const r = await dreamNotebook(cfg, { days: args.days === undefined ? undefined : Number(args.days) }, env.signal)
+        // 出参按角色收窄：完整候选字段只在 newNotes 里给一遍（同一份 shape 复制四遍 = 每步多背 ~1.7k 字符）
+        return {
+          ...r,
+          alreadyPromoted: r.alreadyPromoted.map((n) => ({ title: n.title, path: n.path, promotedBy: n.promotedBy })),
+          backlog: r.backlog.map((n) => ({ title: n.title, path: n.path, cited: n.cited })),
+          ...(r.auditSamples ? { auditSamples: r.auditSamples.map((n) => ({ title: n.title, path: n.path })) } : {}),
+        }
       },
       render(_args, value) {
+        // value 是上面收窄过的出参，不是 lib 的 DreamResult：alreadyPromoted / backlog / auditSamples
+        // 只留渲染要用的字段，其余（tags / citedBy / lead）只在 newNotes 里
         const v = value as DreamResult
         const lines = [
           '做梦：近 ' + v.windowDays + ' 天（自 ' + v.since + '）— 窗口 ' + v.counts.window +
