@@ -17,6 +17,7 @@ import { disposeRegistrations, registerSkillSurface } from './skill-surface.js';
 import { defaultNotebook, expandHome, processWorkspace, resolveInWorkspace } from '../../config/paths.js';
 import { S, validateArgs } from '../../lib/tool.js';
 import { batchName, existingNameClash, existingTitleDup, leadingHeadingBlock, snapshotStamp, tagGate, tagInventory, templateSlotBlock, titleKey, } from '../../lib/batch-gate.js';
+import { deletePlan, readPlan, writePlan } from '../../lib/batch-plan.js';
 import { NOTE_KINDS, NOTE_TYPE_VALUES, ensureNotebook, newNoteDir } from '../../lib/notebook.js';
 import { searchNotesDetailed, createNote, appendToNote, ensureDailyNote, appendDaily, linkNotes, taglessCjkWarning, notebookStats, supersedeNote, renameNote, hasNotebook, isUnderDir, absPathOf, relPathOf, localDate as dateOnly, parseErrorWarnings, runAlias, hasCjk, walkFrom, scanNotes, ZkError, } from '../../lib/zk.js';
 import { configuredAliases, readAliases } from '../../lib/alias.js';
@@ -1138,7 +1139,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
             name: 'zk_batch',
             description: '一次写入多条：新建笔记 / 追加内容 / 建双链 / 记日记，按 ops 顺序逐条执行，全批只做一遍全库扫描。' +
                 '需要已初始化的笔记本。默认 dry_run: true，不改笔记：逐条给 ready / unverified / blocked / skipped 与原因。' +
-                '确认后用相同 ops 传 dry_run: false 和预演的 expect_stamp；不匹配就整批拒绝。' +
+                '确认后传 dry_run: false、预演的 expect_stamp，以及预演返回的 ops_ref（不用重发整包 ops；原样再发 ops 也行，二选一）。不匹配就整批拒绝。' +
                 '写前硬拒（不落盘）：正文会让模板内容槽空着（按真实模板渲染后判，不只是看第一行）、标签与库里已有标签只差大小写、库或批内已有同标题。' +
                 '只警告不拦：标签互为包含或字符相近（#AI记忆 与 #记忆 可能是两件事）。' +
                 '批内同标题只跳那一条、其余照建；每条结果都在 items[i] 里单报，一条失败不影响其他条。单批建议不超过 30 条。',
@@ -1167,14 +1168,16 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                         date: S.str('daily：哪天（today / yesterday / 2026-01-01），默认今天'),
                         entry: S.str('daily：要追加的一段记录；不给就只确保日记存在'),
                     }, ['op'])),
+                    ops_ref: S.str('落盘时可选：用预演响应里的 opsRef 代替重发整包 ops（只接受预演返回的那条路径）'),
                 },
-                required: ['ops'],
+                required: [],
                 additionalProperties: false,
             },
             output: {
                 schema: objSchema({
                     dryRun: { type: 'boolean' },
                     stamp: { type: 'string' },
+                    opsRef: { type: 'string' },
                     counts: objSchema({
                         total: { type: 'number' },
                         ready: { type: 'number' },
@@ -1200,19 +1203,25 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
             async run(args, env) {
                 const cfg = configFor(env.workspace, env.sessionId);
                 const dryRun = args.dry_run !== false;
-                const ops = Array.isArray(args.ops) ? args.ops : [];
+                const given = Array.isArray(args.ops) ? args.ops : [];
+                const ref = typeof args.ops_ref === 'string' ? args.ops_ref.trim() : '';
                 const expect = typeof args.expect_stamp === 'string' ? args.expect_stamp.trim() : '';
-                if (!ops.length) {
+                if (given.length && ref) {
+                    throw new ZkError('ops 与 ops_ref 只能给一个', '落盘用预演返回的 opsRef 就够了；两个都给会不知道以哪份为准');
+                }
+                if (!given.length && !ref) {
                     // 真机事故：模型想探「戳能不能单独复用」，发了 ops: [] 只带意图；
                     // 旧提示只推单条工具，于是它放弃批量、改在 run_code 里循环 zk_new。
                     throw new ZkError('ops 不能为空', expect
-                        ? '戳只和同一组 ops 一起用，不做跨调用缓存：落盘时把预演时的 ops 原样再发一遍，别只发戳'
-                        : '批量落盘要把预演时的 ops 原样再发一遍；单条写入用 zk_new / zk_append / zk_link');
+                        ? '戳不能单独复用（不做跨调用缓存）：落盘给 opsRef（预演返回的），或把预演时的 ops 原样再发一遍'
+                        : '批量要带 ops；落盘给预演返回的 opsRef，或把同一组 ops 原样再发一遍（单条写入用 zk_new / zk_append / zk_link）');
                 }
                 if (!dryRun && !expect)
                     throw new ZkError('落盘必须提供 expect_stamp', '先用同一组 ops 预演');
                 if (!hasNotebook(cfg))
                     throw new ZkError('请先初始化笔记本', '在设置页初始化，或运行 zk-kit init');
+                // opsRef 只是一份载荷句柄：读回来照样过 stamp 校验，文件被改过就整批拒绝
+                const ops = ref ? readPlan(cfg.notebook, ref) : given;
                 // 不调用 ensureNotebook：它会补目录、模板和配置，导致预演或拒绝时也修改笔记本。
                 const notebookConfig = fs.readFileSync(path.join(cfg.notebook, '.zk', 'config.toml'), 'utf8');
                 const warnings = [];
@@ -1453,7 +1462,14 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                     else
                         ready++;
                 }
-                return { dryRun, stamp, counts: { total: items.length, ok, failed, skipped, blocked, ready, unverified }, items };
+                // 预演成功就把这份 ops 存成可引用的句柄；写不进去（只读 tmp）时不给，退回重发 ops
+                const opsRef = dryRun ? writePlan(cfg.notebook, ops) : '';
+                if (!dryRun && ref)
+                    deletePlan(ref);
+                return {
+                    dryRun, stamp, counts: { total: items.length, ok, failed, skipped, blocked, ready, unverified }, items,
+                    ...(opsRef ? { opsRef } : {}),
+                };
             },
             render(_args, value) {
                 const v = value;
@@ -1470,7 +1486,9 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                         lines.push('   ' + warning);
                 }
                 if (v.dryRun) {
-                    lines.push(`若修改 ops，须重跑 dry_run。确认上述计划后，用原 ops 传 dry_run: false + expect_stamp: "${v.stamp}" 落盘。`);
+                    lines.push(v.opsRef
+                        ? `若修改 ops，须重跑 dry_run。确认上述计划后，传 dry_run: false + expect_stamp: "${v.stamp}" + ops_ref: "${v.opsRef}" 落盘（不用重发 ops）。`
+                        : `若修改 ops，须重跑 dry_run。确认上述计划后，用原 ops 传 dry_run: false + expect_stamp: "${v.stamp}" 落盘。`);
                 }
                 else {
                     lines.push(`stamp: ${v.stamp}`);

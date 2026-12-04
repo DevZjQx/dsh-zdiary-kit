@@ -28,6 +28,7 @@ const notebookLib = await import('../src/lib/notebook.ts')
 const agentsTpl = await import('../src/lib/agents-template.ts')
 const notebookConfig = await import('../src/lib/notebook-config.ts')
 const lintLib = await import('../src/lib/lint.ts')
+const batchPlanLib = await import('../src/lib/batch-plan.ts')
 const sectionsLib = await import('../src/lib/sections.ts')
 const dreamLib = await import('../src/lib/dream.ts')
 const toolsFeature = await import('../src/features/zk-tools/feature.ts')
@@ -2959,6 +2960,61 @@ describe('zk_batch', () => {
     }
     await expect(call({ ops: [{ ...ops[0], body: '未预演的内容' }], dry_run: false, expect_stamp: plan.stamp })).rejects.toThrow(/重跑|预演/)
     expect(await zk.searchNotes(cfg, { query: '批确认' })).toHaveLength(0)
+  })
+
+  it('opsRef：预演把 ops 存成句柄，落盘不用重发整包，用完即删', async () => {
+    const ops = [{ op: 'new', title: '批句柄甲', name: 'batch-ref-1', body: '正文' }]
+    const plan = await call({ ops })
+    const ref = String(plan.opsRef)
+    expect(ref.length).toBeGreaterThan(0)
+    expect(fs.existsSync(ref)).toBe(true)
+    expect(render(plan)).toContain(ref)
+    const done = await call({ ops_ref: ref, dry_run: false, expect_stamp: plan.stamp })
+    expect(itemsOf(done).map((item) => item.status)).toEqual(['ok'])
+    // 一次预演只能兑一次：落盘后计划文件删掉，免得旧计划被反复引用
+    expect(fs.existsSync(ref)).toBe(false)
+  })
+
+  it('opsRef：文件被改过 → 戳不匹配，整批拒绝且不落盘', async () => {
+    const ops = [{ op: 'new', title: '批句柄改', name: 'batch-ref-2', body: '原正文' }]
+    const plan = await call({ ops })
+    const ref = String(plan.opsRef)
+    const payload = JSON.parse(fs.readFileSync(ref, 'utf8'))
+    payload.ops[0].body = '被换掉的正文'
+    fs.writeFileSync(ref, JSON.stringify(payload))
+    await expect(call({ ops_ref: ref, dry_run: false, expect_stamp: plan.stamp }))
+      .rejects.toThrow(/预演之后变过/)
+    // 整批在写之前就拒了：文件根本没建出来
+    expect(fs.existsSync(path.join(notebook, 'notes', 'batch-ref-2.md'))).toBe(false)
+  })
+
+  it('opsRef：只接受预演发出的路径；文件没了就说清楚，不猜', async () => {
+    const outside = path.join(home, 'not-a-plan.json')
+    fs.writeFileSync(outside, JSON.stringify({ v: 1, notebook, ops: [{ op: 'new', title: '不该被读' }] }))
+    await expect(call({ ops_ref: outside, dry_run: false, expect_stamp: 'deadbeef' }))
+      .rejects.toThrow(/不是预演返回的路径/)
+    // 没被当成 ops 读进来
+    expect(fs.existsSync(outside)).toBe(true)
+
+    const plan = await call({ ops: [{ op: 'new', title: '批句柄丢' }] })
+    const ref = String(plan.opsRef)
+    fs.rmSync(ref)
+    await expect(call({ ops_ref: ref, dry_run: false, expect_stamp: plan.stamp }))
+      .rejects.toThrow(/计划文件不在了/)
+  })
+
+  it('ops 与 ops_ref 只能给一个；计划文件绑定笔记本', async () => {
+    await expect(call({ ops: [{ op: 'new', title: 'x' }], ops_ref: '/tmp/x.json' }))
+      .rejects.toThrow(/只能给一个/)
+    // 句柄在 A 库的目录里，但内容标的是 B 库：readPlan 不认
+    const other = path.join(home, 'another-notebook')
+    const ref = batchPlanLib.writePlan(other, [{ op: 'new', title: 'x' }])
+    expect(ref.length).toBeGreaterThan(0)
+    const payload = JSON.parse(fs.readFileSync(ref, 'utf8'))
+    payload.notebook = path.resolve(notebook)
+    fs.writeFileSync(ref, JSON.stringify(payload))
+    expect(() => batchPlanLib.readPlan(other, ref)).toThrow(/另一个笔记本/)
+    fs.rmSync(ref, { force: true })
   })
 
   it('笔记解析不全时不签发新戳，也拒绝带旧戳落盘', async () => {
