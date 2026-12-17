@@ -8,12 +8,23 @@
  */
 import path from 'node:path';
 /** 取这次调用的会话工作区；没有会话 / 没有 cwd / 宿主报错 → undefined */
-export function sessionWorkspace(exec, sessions) {
+export function sessionWorkspace(exec, sessions, workingDirectory) {
     const id = exec?.agent?.id;
     if (!id || !sessions)
         return undefined;
     try {
-        const cwd = sessions.get(id)?.header?.cwd;
+        const session = sessions.get(id);
+        if (!session)
+            return undefined;
+        // 0.3：会话可以换工作目录，header.cwd 只记录创建时的原项目；优先读生效目录
+        let effective;
+        try {
+            const dir = workingDirectory?.get(session);
+            if (typeof dir === 'string' && dir)
+                effective = dir;
+        }
+        catch { /* 没服务 / 读失败 → 退回旧字段 */ }
+        const cwd = effective ?? session.header?.cwd;
         return typeof cwd === 'string' && cwd ? path.resolve(cwd) : undefined;
     }
     catch {

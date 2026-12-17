@@ -52,10 +52,21 @@ function hasMarker(file) {
     }
 }
 export function registerSkillSurface(host, tools, builtins, skills) {
-    if (typeof tools.resolve !== 'function' || typeof tools.get !== 'function' ||
-        typeof host.on !== 'function' || typeof skills?.register !== 'function')
+    const supportsOld = typeof tools.resolve === 'function';
+    const supportsNew = typeof tools.include === 'function';
+    if (typeof tools.get !== 'function' || typeof tools.register !== 'function' ||
+        typeof host.on !== 'function' || typeof skills?.register !== 'function' ||
+        (!supportsOld && !supportsNew))
         return;
     const get = tools.get.bind(tools);
+    const readExisting = (name) => {
+        try {
+            return get(name);
+        }
+        catch {
+            return undefined;
+        }
+    };
     const read = ['zk_search', 'zk_query', 'zk_recall', 'zk_walk', 'zk_context'];
     const tierTools = {
         read,
@@ -69,12 +80,20 @@ export function registerSkillSurface(host, tools, builtins, skills) {
     const dispose = () => { live = false; volatile.clear(); disposeRegistrations(disposers); };
     try {
         for (const name of ['zdiary_open', ...tierTools.all]) {
-            if (get(name))
+            if (readExisting(name))
                 throw new Error(`${name} 已注册`);
         }
         const tierSchema = S.enum('工具档位', [...tiers]);
         const parameters = S.obj('选择工具档位', { tier: tierSchema }, ['tier']);
-        // DSH 将同一上下文传给本步全部 when，只需读取一次档位。
+        function tierFor(agent, openerReady) {
+            if (!live || !agent?.id || !openerReady || !loaded.has(agent))
+                return null;
+            const dir = markerDir(agent.id);
+            const memoryTier = volatile.get(agent.id);
+            const tier = highestFirst.find(candidate => candidate === memoryTier || hasMarker(path.join(dir, candidate)));
+            return tier ? tierTools[tier] : [];
+        }
+        // 0.2：DSH 将同一上下文传给本步全部 when，只需读取一次档位。
         const steps = new WeakMap();
         function admitted(ctx) {
             if (!live)
@@ -82,14 +101,12 @@ export function registerSkillSurface(host, tools, builtins, skills) {
             const step = steps.get(ctx);
             if (step !== undefined)
                 return step;
-            const id = ctx.agent?.id;
-            let available = null;
-            if (id && loaded.has(ctx.agent) && get('zdiary_open', ctx.agent) === opener) {
-                const dir = markerDir(id);
-                const memoryTier = volatile.get(id);
-                const tier = highestFirst.find(tier => tier === memoryTier || hasMarker(path.join(dir, tier)));
-                available = tier ? tierTools[tier] : [];
+            let openerReady = false;
+            try {
+                openerReady = get('zdiary_open', ctx.agent) === opener;
             }
+            catch { /* 拿不到注册表 → 视为未就绪 */ }
+            const available = tierFor(ctx.agent, openerReady);
             steps.set(ctx, available);
             return available;
         }
@@ -144,9 +161,50 @@ export function registerSkillSurface(host, tools, builtins, skills) {
             if (value?.name === skill.name && value.provider === skill.provider && value.content === skill.content)
                 loaded.add(exec.agent);
         }));
-        disposers.push(tools.register(opener, { when: ctx => admitted(ctx) !== null }));
-        for (const tool of builtins) {
-            disposers.push(tools.register(tool, { when: ctx => admitted(ctx)?.includes(tool.name) ?? false }));
+        if (supportsOld) {
+            disposers.push(tools.register(opener, { when: ctx => admitted(ctx) !== null }));
+            for (const tool of builtins) {
+                disposers.push(tools.register(tool, { when: ctx => admitted(ctx)?.includes(tool.name) ?? false }));
+            }
+        }
+        else {
+            // 0.3 去掉了 tools.resolve 与 register 的 when，改为 include 一个每次查询时
+            // 按 Agent 作用域现读的只读注册表（与官方 AgentToolRegistry 同一条通路）。
+            const entries = new Map();
+            entries.set(opener.name, opener);
+            for (const tool of builtins)
+                entries.set(tool.name, tool);
+            const scopeAgent = (scope) => {
+                if (!scope || typeof scope !== 'object')
+                    return undefined;
+                const value = scope;
+                return value.agent && typeof value.agent === 'object' ? value.agent : value;
+            };
+            const registry = {
+                get(name, scope) {
+                    const tool = entries.get(name);
+                    if (!tool)
+                        return undefined;
+                    if (scope === undefined)
+                        return tool;
+                    const available = tierFor(scopeAgent(scope), true);
+                    if (available === null)
+                        return undefined;
+                    if (name === opener.name)
+                        return tool;
+                    return available.includes(name) ? tool : undefined;
+                },
+                getAll(scope) {
+                    const all = [...entries.values()];
+                    if (scope === undefined)
+                        return all;
+                    const available = tierFor(scopeAgent(scope), true);
+                    if (available === null)
+                        return [];
+                    return all.filter(tool => tool.name === opener.name || available.includes(tool.name));
+                },
+            };
+            disposers.push(tools.include(registry));
         }
         return { dispose };
     }

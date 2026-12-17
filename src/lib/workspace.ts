@@ -13,6 +13,11 @@ export interface SessionsLike {
   get(id: string): { readonly header?: { readonly cwd?: string } } | undefined
 }
 
+/** 0.3 的生效工作目录服务（ctx.workingDirectory）；会话改目录后 header.cwd 仍是原项目 */
+export interface WorkingDirectoryLike {
+  get(session: unknown): string | undefined
+}
+
 /** 只要「带 agent.id」就能反查会话：工具执行上下文与提示词装配上下文都是这个形状 */
 export interface AgentCarrierLike {
   agent?: { id?: string }
@@ -22,11 +27,20 @@ export interface AgentCarrierLike {
 export function sessionWorkspace(
   exec: AgentCarrierLike | undefined,
   sessions: SessionsLike | undefined,
+  workingDirectory?: WorkingDirectoryLike,
 ): string | undefined {
   const id = exec?.agent?.id
   if (!id || !sessions) return undefined
   try {
-    const cwd = sessions.get(id)?.header?.cwd
+    const session = sessions.get(id)
+    if (!session) return undefined
+    // 0.3：会话可以换工作目录，header.cwd 只记录创建时的原项目；优先读生效目录
+    let effective: string | undefined
+    try {
+      const dir = workingDirectory?.get(session)
+      if (typeof dir === 'string' && dir) effective = dir
+    } catch { /* 没服务 / 读失败 → 退回旧字段 */ }
+    const cwd = effective ?? session.header?.cwd
     return typeof cwd === 'string' && cwd ? path.resolve(cwd) : undefined
   } catch {
     return undefined

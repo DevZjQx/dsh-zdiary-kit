@@ -22,6 +22,7 @@ import { structureStatus } from '../lib/notebook.ts'
 import { sessionWorkspace } from '../lib/workspace.ts'
 import type { SessionsLike } from '../lib/workspace.ts'
 import type { AssemblyContextLike, ConnectionLike, PluginContext, RouteHandler, SkillsLike, SystemPromptLike, ToolsLike, ToolRunContextLike, WebServerLike } from '../lib/dsh.ts'
+import type { WorkingDirectoryLike } from '../lib/workspace.ts'
 
 /** 系统提示里的段位：5000 是 TOOLS_SDK，9000 是交付物引用 —— 记忆落在两者之间的空档 */
 const NOTEBOOK_SECTION_ORDER = 5190
@@ -59,9 +60,18 @@ export default {
       // 只看 Host：设置页沿用「本机地址 = 可信」的旧口径；其余交给 Connection 的公开栅栏
       if (isLoopbackHost(req)) return true
       const conn = connection()
-      if (!conn || typeof conn.requestRejection !== 'function') return false
-      // requestRejection = Host/Origin 栅栏 + 浏览器会话认证（DSH 的公开口径，别用私有 isTrusted）
-      try { return conn.requestRejection(req) === undefined } catch { return false }
+      if (!conn) return false
+      // 0.2 requestRejection / 0.3 admit：Host/Origin 栅栏 + 浏览器会话认证（别用私有 isTrusted）
+      try {
+        if (typeof conn.requestRejection === 'function') {
+          const code = conn.requestRejection(req)
+          return code === undefined || code === null || code === false
+        }
+        // 0.3：受保护路由由 WebServer 的 auth:'required' 先放行已认证 Peer；
+        // 这里不再重复调用 connection.admit（官方口径：网络 handler 消费已选 Peer）。
+        if (typeof conn.admit === 'function') return true
+      } catch { return false }
+      return false
     }
     /**
      * 跨站写请求一律拒绝：Host 是 127.0.0.1 不代表请求来自本页 ——
@@ -93,13 +103,19 @@ export default {
       if (crossSiteWrite(req)) { json(res, 403, { ok: false, error: '拒绝跨站写请求' }); return true }
       try {
         const conn = connection()
-        if (!conn || typeof conn.requestRejection !== 'function') {
+        if (!conn || (typeof conn.requestRejection !== 'function' && typeof conn.admit !== 'function')) {
           json(res, 503, { ok: false, error: '信任栅栏不可用，拒绝访问（fail-closed）' }); return true
         }
-        const code = conn.requestRejection(req)
-        if (code === undefined || code === null || code === false) return false
-        res.statusCode = typeof code === 'number' ? code : 403
-        res.end()
+        if (typeof conn.requestRejection === 'function') {
+          const code = conn.requestRejection(req)
+          if (code === undefined || code === null || code === false) return false
+          res.statusCode = typeof code === 'number' ? code : 403
+          res.end()
+          return true
+        }
+        // 0.3：路由已声明 auth:'required'，未认证请求在进 handler 前就被 WebServer 拒绝。
+        if (typeof conn.admit === 'function') return false
+        json(res, 503, { ok: false, error: '信任栅栏不可用，拒绝访问（fail-closed）' })
         return true
       } catch {
         json(res, 503, { ok: false, error: '信任栅栏异常，拒绝访问（fail-closed）' }); return true
@@ -113,7 +129,7 @@ export default {
      */
     const workspaceOf = (exec: ToolRunContextLike | undefined): string => {
       const sessions = service<SessionsLike>(ctx, 'sessions')
-      return sessionWorkspace(exec, sessions) ?? processWorkspace()
+      return sessionWorkspace(exec, sessions, service<WorkingDirectoryLike>(ctx, 'workingDirectory')) ?? processWorkspace()
     }
     const tools = service<ToolsLike>(ctx, 'tools')
     let skillFirst = false
@@ -139,7 +155,7 @@ export default {
     function memoryText(assemble?: AssemblyContextLike): string {
       try {
         const sessions = service<SessionsLike>(ctx, 'sessions')
-        const workspace = sessionWorkspace(assemble, sessions) ?? processWorkspace()
+        const workspace = sessionWorkspace(assemble, sessions, service<WorkingDirectoryLike>(ctx, 'workingDirectory')) ?? processWorkspace()
         return buildMemoryPayload(configFor(workspace, assemble?.agent?.id)).text
       } catch {
         return ''
@@ -152,7 +168,7 @@ export default {
     function notebookText(assemble?: AssemblyContextLike): string {
       try {
         const sessions = service<SessionsLike>(ctx, 'sessions')
-        const workspace = sessionWorkspace(assemble, sessions) ?? processWorkspace()
+        const workspace = sessionWorkspace(assemble, sessions, service<WorkingDirectoryLike>(ctx, 'workingDirectory')) ?? processWorkspace()
         const cfg = configFor(workspace, assemble?.agent?.id)
         const others = Object.keys(cfg.notebooks).filter((name) => name !== cfg.active)
         const extra = others.length ? `；另有：${others.join('、')}（${skillFirst ? '按本会话可用的知识库工具显式切换' : 'zk_use 切换本会话'}）` : ''
@@ -203,6 +219,8 @@ export default {
         disposers.push(webServer.register({
           kind: 'exact',
           path: pathname,
+          // 0.3 路由默认 required（无凭据直接 401/503）；公开只读必须显式 anonymous，安全仍由自己的回环门兜
+          auth: gate ? 'required' : 'anonymous',
           handler: async (req, res) => {
             if (gate && rejected(req, res)) return
             try {

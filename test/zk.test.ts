@@ -115,22 +115,37 @@ describe('技能优先的宿主注册', () => {
   type Skill = import('../src/lib/dsh.ts').SkillRegistrationLike
   type Agent = { id?: string }
   type ResultListener = Parameters<NonNullable<import('../src/lib/dsh.ts').PluginContext['on']>>[1]
-  async function mount(opts: { old?: boolean; noSkills?: boolean; failOnce?: string; collision?: Tool } = {}) {
+  async function mount(opts: { old?: boolean; includeApi?: boolean; noSkills?: boolean; failOnce?: string; collision?: Tool } = {}) {
     const plugin = (await import('../src/app/plugin.ts')).default
     const registry = new Map<string, { tool: Tool; when?: When }>()
     if (opts.collision) registry.set(opts.collision.name, { tool: opts.collision })
-    const get = (name: string) => registry.get(name)?.tool
+    let included: import('../src/lib/dsh.ts').ToolRegistryLike[] = []
+    const get = (name: string, scope?: Agent) => registry.get(name)?.tool
+      ?? included.map(source => source.get(name, scope)).find(Boolean)
     const resolve = async (agent: Agent) => {
       const ctx = { agent, signal }
       const admitted = new Map<string, Tool>()
       for (const [name, { tool, when }] of registry) {
         if (!when || await when(ctx)) admitted.set(name, tool)
       }
-      return { get: (name: string) => registry.get(name)?.tool === admitted.get(name) ? admitted.get(name) : undefined,
-        names: () => [...admitted.keys()].filter(name => registry.get(name)?.tool === admitted.get(name)).sort() }
+      for (const source of included) {
+        for (const tool of source.getAll(agent)) admitted.set(tool.name, tool)
+      }
+      const current = (name: string) => registry.get(name)?.tool
+        ?? included.map(source => source.get(name, agent)).find(Boolean)
+      const visible = (name: string) => {
+        const tool = admitted.get(name)
+        return tool !== undefined && current(name) === tool ? tool : undefined
+      }
+      return { get: visible,
+        names: () => [...admitted.keys()].filter(name => visible(name) !== undefined).sort() }
     }
     let failOnce = opts.failOnce
-    const tools = { get, resolve: opts.old ? undefined : resolve,
+    const tools = { get, resolve: opts.old || opts.includeApi ? undefined : resolve,
+      include: opts.includeApi ? (reg: import('../src/lib/dsh.ts').ToolRegistryLike) => {
+        included = [...included, reg]
+        return () => { included = included.filter(item => item !== reg) }
+      } : undefined,
       register(tool: Tool, options?: { when?: When }) {
         if (tool.name === failOnce) { failOnce = undefined; throw new Error('模拟注册失败') }
         if (registry.has(tool.name)) throw new Error('同名工具')
@@ -178,6 +193,26 @@ describe('技能优先的宿主注册', () => {
         } finally { host.close() }
       }
     } finally { off.close(); store.writeConfig({ skillFirst: false }) }
+  })
+
+  test('0.3 include 模式：无 resolve/when 时按 Agent 作用域开放工具', async () => {
+    store.writeConfig({ skillFirst: true })
+    const host = await mount({ includeApi: true })
+    const agent = { id: 'include-skill-first' }
+    const other = { id: 'include-skill-first-other' }
+    try {
+      expect(host.get('zdiary_open')).toBeDefined()
+      expect(host.get('zk_search')).toBeDefined()
+      expect((await host.resolve(agent)).names()).toEqual([])
+      host.load(agent)
+      expect((await host.resolve(agent)).names()).toEqual(['zdiary_open'])
+      const open = (await host.resolve(agent)).get('zdiary_open')!
+      await open.execute({ tier: 'read' }, { agent, signal })
+      expect((await host.resolve(agent)).names()).toEqual(['zdiary_open', 'zk_context', 'zk_query', 'zk_recall', 'zk_search', 'zk_walk'])
+      expect((await host.resolve(other)).names()).toEqual([])
+      host.close()
+      expect(host.get('zdiary_open')).toBeUndefined()
+    } finally { host.close(); store.writeConfig({ skillFirst: false }) }
   })
 
   test('只有宿主确认成功加载本插件的技能后才能选档，旧工作流标记不恢复', async () => {
@@ -563,6 +598,12 @@ describe('工作区解析', () => {
     expect(workspaceLib.sessionWorkspace({ agent: { id: 's2' } }, sessions)).toBeUndefined()
     expect(workspaceLib.sessionWorkspace({}, sessions)).toBeUndefined()
     expect(workspaceLib.sessionWorkspace({ agent: { id: 's1' } }, undefined)).toBeUndefined()
+    const sessionObj = { header: { cwd: '/work/project-a' } }
+    const movedSessions = { get: (id: string) => id === 's1' ? sessionObj : undefined }
+    expect(workspaceLib.sessionWorkspace({ agent: { id: 's1' } }, movedSessions,
+      { get: () => '/work/moved-project' })).toBe('/work/moved-project')
+    expect(workspaceLib.sessionWorkspace({ agent: { id: 's1' } }, movedSessions,
+      { get: () => { throw new Error('boom') } })).toBe('/work/project-a')
     // 宿主会话服务抛错 / 会话没有 cwd：都退回 undefined（调用方用进程工作区）
     expect(workspaceLib.sessionWorkspace({ agent: { id: 's1' } }, { get: () => { throw new Error('boom') } })).toBeUndefined()
     expect(workspaceLib.sessionWorkspace({ agent: { id: 's1' } }, { get: () => ({ header: {} }) })).toBeUndefined()
@@ -956,6 +997,42 @@ describe('memory', () => {
 
     const bare = { get: () => undefined, effect: (fn: () => undefined | (() => void)) => { fn() } }
     expect(() => plugin.apply(bare as never)).not.toThrow()
+  })
+
+  test('0.3 宿主：路由声明 auth，且不再重复调用 connection.admit / 不因缺 requestRejection 返回 503', async () => {
+    const plugin = (await import('../src/app/plugin.ts')).default
+    const routes: Array<{ path: string; auth?: string; handler: (req: unknown, res: unknown) => unknown }> = []
+    let admitCalls = 0
+    const ctx = {
+      get(name: string) {
+        if (name === 'webServer') return {
+          register(spec: { path: string; auth?: string; handler: (req: unknown, res: unknown) => unknown }) {
+            routes.push(spec)
+            return () => { const i = routes.indexOf(spec); if (i >= 0) routes.splice(i, 1) }
+          },
+        }
+        if (name === 'connection') return {
+          admit() { admitCalls++; return { peer: { id: 'p' } } },
+        }
+        return undefined
+      },
+      effect(fn: () => undefined | (() => void)) { fn() },
+    }
+    plugin.apply(ctx as never)
+    const settingsRoute = routes.find((r) => r.path === '/dsh-zdiary-kit/api/settings')
+    const viewRoute = routes.find((r) => r.path === '/dsh-zdiary-kit/view')
+    expect(settingsRoute?.auth).toBe('required')
+    expect(viewRoute?.auth).toBe('anonymous')
+    const res = {
+      statusCode: 0, body: '', headers: {} as Record<string, string>,
+      setHeader(name: string, value: string) { this.headers[name] = value },
+      end(chunk?: unknown) { this.body += chunk === undefined ? '' : String(chunk) },
+    }
+    const req = { method: 'GET', url: '/dsh-zdiary-kit/api/settings', headers: { host: 'example.test' }, socket: { remoteAddress: '127.0.0.1' } }
+    await settingsRoute!.handler(req, res)
+    expect(admitCalls).toBe(0)
+    expect(res.statusCode).toBe(200)
+    expect(JSON.parse(res.body).ok).toBe(true)
   })
 
   test('笔记本提示：当前库带路径与结构，多库时列出其余库', async () => {

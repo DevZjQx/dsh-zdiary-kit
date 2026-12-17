@@ -45,15 +45,23 @@ export default {
             if (isLoopbackHost(req))
                 return true;
             const conn = connection();
-            if (!conn || typeof conn.requestRejection !== 'function')
+            if (!conn)
                 return false;
-            // requestRejection = Host/Origin 栅栏 + 浏览器会话认证（DSH 的公开口径，别用私有 isTrusted）
+            // 0.2 requestRejection / 0.3 admit：Host/Origin 栅栏 + 浏览器会话认证（别用私有 isTrusted）
             try {
-                return conn.requestRejection(req) === undefined;
+                if (typeof conn.requestRejection === 'function') {
+                    const code = conn.requestRejection(req);
+                    return code === undefined || code === null || code === false;
+                }
+                // 0.3：受保护路由由 WebServer 的 auth:'required' 先放行已认证 Peer；
+                // 这里不再重复调用 connection.admit（官方口径：网络 handler 消费已选 Peer）。
+                if (typeof conn.admit === 'function')
+                    return true;
             }
             catch {
                 return false;
             }
+            return false;
         }
         /**
          * 跨站写请求一律拒绝：Host 是 127.0.0.1 不代表请求来自本页 ——
@@ -92,15 +100,22 @@ export default {
             }
             try {
                 const conn = connection();
-                if (!conn || typeof conn.requestRejection !== 'function') {
+                if (!conn || (typeof conn.requestRejection !== 'function' && typeof conn.admit !== 'function')) {
                     json(res, 503, { ok: false, error: '信任栅栏不可用，拒绝访问（fail-closed）' });
                     return true;
                 }
-                const code = conn.requestRejection(req);
-                if (code === undefined || code === null || code === false)
+                if (typeof conn.requestRejection === 'function') {
+                    const code = conn.requestRejection(req);
+                    if (code === undefined || code === null || code === false)
+                        return false;
+                    res.statusCode = typeof code === 'number' ? code : 403;
+                    res.end();
+                    return true;
+                }
+                // 0.3：路由已声明 auth:'required'，未认证请求在进 handler 前就被 WebServer 拒绝。
+                if (typeof conn.admit === 'function')
                     return false;
-                res.statusCode = typeof code === 'number' ? code : 403;
-                res.end();
+                json(res, 503, { ok: false, error: '信任栅栏不可用，拒绝访问（fail-closed）' });
                 return true;
             }
             catch {
@@ -115,7 +130,7 @@ export default {
          */
         const workspaceOf = (exec) => {
             const sessions = service(ctx, 'sessions');
-            return sessionWorkspace(exec, sessions) ?? processWorkspace();
+            return sessionWorkspace(exec, sessions, service(ctx, 'workingDirectory')) ?? processWorkspace();
         };
         const tools = service(ctx, 'tools');
         let skillFirst = false;
@@ -149,7 +164,7 @@ export default {
         function memoryText(assemble) {
             try {
                 const sessions = service(ctx, 'sessions');
-                const workspace = sessionWorkspace(assemble, sessions) ?? processWorkspace();
+                const workspace = sessionWorkspace(assemble, sessions, service(ctx, 'workingDirectory')) ?? processWorkspace();
                 return buildMemoryPayload(configFor(workspace, assemble?.agent?.id)).text;
             }
             catch {
@@ -163,7 +178,7 @@ export default {
         function notebookText(assemble) {
             try {
                 const sessions = service(ctx, 'sessions');
-                const workspace = sessionWorkspace(assemble, sessions) ?? processWorkspace();
+                const workspace = sessionWorkspace(assemble, sessions, service(ctx, 'workingDirectory')) ?? processWorkspace();
                 const cfg = configFor(workspace, assemble?.agent?.id);
                 const others = Object.keys(cfg.notebooks).filter((name) => name !== cfg.active);
                 const extra = others.length ? `；另有：${others.join('、')}（${skillFirst ? '按本会话可用的知识库工具显式切换' : 'zk_use 切换本会话'}）` : '';
@@ -229,6 +244,8 @@ export default {
                 disposers.push(webServer.register({
                     kind: 'exact',
                     path: pathname,
+                    // 0.3 路由默认 required（无凭据直接 401/503）；公开只读必须显式 anonymous，安全仍由自己的回环门兜
+                    auth: gate ? 'required' : 'anonymous',
                     handler: async (req, res) => {
                         if (gate && rejected(req, res))
                             return;

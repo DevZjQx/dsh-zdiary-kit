@@ -2551,7 +2551,9 @@ export function registerZkTools(host: PluginContext, tools: ToolsLike, workspace
   const disposers = surface ? [surface.dispose] : []
   for (const tool of skillFirst ? aliases : [...builtins, ...aliases]) {
     try {
-      if (tools.get?.(tool.name)) throw new Error('同名工具已注册')
+      let existing: ToolDefinitionLike | undefined
+      try { existing = tools.get?.(tool.name) } catch { /* 0.3 无可用 root 时 get 会抛；照常尝试注册 */ }
+      if (existing) throw new Error('同名工具已注册')
       disposers.push(tools.register(tool))
     } catch (err) {
       console.warn(`[zdiary] ${tool.name} 注册失败：${String(err)}`)

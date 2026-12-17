@@ -2368,7 +2368,12 @@ export function registerZkTools(host, tools, workspaceOf, skillFirst, skills) {
     const disposers = surface ? [surface.dispose] : [];
     for (const tool of skillFirst ? aliases : [...builtins, ...aliases]) {
         try {
-            if (tools.get?.(tool.name))
+            let existing;
+            try {
+                existing = tools.get?.(tool.name);
+            }
+            catch { /* 0.3 无可用 root 时 get 会抛；照常尝试注册 */ }
+            if (existing)
                 throw new Error('同名工具已注册');
             disposers.push(tools.register(tool));
         }

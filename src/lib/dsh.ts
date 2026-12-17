@@ -8,8 +8,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 export type RouteHandler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 
+export type RouteAuth = 'required' | 'anonymous' | 'deny'
+
 export interface WebServerLike {
-  register(spec: { kind: 'exact'; path: string; handler: RouteHandler }): () => void
+  register(spec: { kind: 'exact'; path: string; auth?: RouteAuth; handler: RouteHandler }): () => void
 }
 
 export interface ContentBlockLike {
@@ -45,9 +47,16 @@ export interface ToolRegistrationOptionsLike {
   when?: (context: ToolActivationContextLike) => boolean | Promise<boolean>
 }
 
+export interface ToolRegistryLike {
+  get(name: string, scope?: ToolRunContextLike['agent']): ToolDefinitionLike | undefined
+  getAll(scope?: ToolRunContextLike['agent']): readonly ToolDefinitionLike[]
+}
+
 export interface ToolsLike {
   register(definition: ToolDefinitionLike, options?: ToolRegistrationOptionsLike): () => void
   get?(name: string, scope?: ToolRunContextLike['agent']): ToolDefinitionLike | undefined
+  /** 0.3 的按作用域包含注册表：include 在每次查询时现读 get/getAll。 */
+  include?(registry: ToolRegistryLike): () => void
   /** 0.2.2-rc.5 的逐步选择能力。插件只检测，不自行调用。 */
   resolve?(context: ToolActivationContextLike): Promise<unknown>
 }
@@ -65,9 +74,16 @@ export interface SkillsLike {
   register(skill: SkillRegistrationLike): () => void
 }
 
+export interface PeerAdmissionLike {
+  readonly peer?: unknown
+  readonly rejection?: 401 | 403 | 503
+}
+
 export interface ConnectionLike {
-  /** undefined / null / false = 放行；否则是拒绝码（同时含 Host/Origin 与浏览器会话认证） */
+  /** 0.2：undefined / null / false = 放行；否则是拒绝码（同时含 Host/Origin 与浏览器会话认证） */
   requestRejection?(req: IncomingMessage): unknown
+  /** 0.3：Host/Origin 与凭据统一入口；返回 { peer } 或 { rejection } */
+  admit?(req: unknown): PeerAdmissionLike
 }
 
 /**
