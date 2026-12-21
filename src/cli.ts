@@ -431,7 +431,7 @@ async function doctor(): Promise<boolean> {
   const present = payload.files.filter((f) => f.present)
   rows.push(
     present.length === 0
-      ? '✓ 记忆：暂未启用（根目录没有 AGENTS.md / USER.md / MEMORY.md）'
+      ? '· 记忆：暂未启用（根目录没有 AGENTS.md / USER.md / MEMORY.md）'
       : `${payload.words <= payload.budget ? '✓' : '✗'} 记忆：${payload.words}/${payload.budget} 词（${formatFileShares(payload.files, payload.tocWords)}）` +
         (payload.truncatedWords > 0 ? `，已截断 ${payload.truncatedWords} 词` : '') +
         (payload.retiredWords > 0 ? `，退役省略 ${payload.retiredWords} 词` : ''),
