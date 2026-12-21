@@ -1,4 +1,4 @@
-# dsh-zdiary-kit 3.22.1
+# dsh-zdiary-kit 4.0.0
 
 给 [DSH](https://github.com/deepseek-ai/deepseek-harness) 增加知识库和日记本。插件通过 [zk](https://github.com/zk-org/zk) 检索和写入 Markdown 笔记，提供 agent 工具、记忆注入、设置页和本机只读视图。
 
@@ -39,7 +39,7 @@ dsh plugin --profile web add "link:/path/to/dsh-zdiary-kit"
 - **查找和阅读**。用 `zk_search` 查全文、标签和日期，用 `zk_query` 按类型、状态或目录过滤。拿到 `absPath` 后用 DSH 原生 `read` 读全文，宿主需挂载文件工具。用 `zk_walk` 查看一跳出链和反链。
 - **写笔记和日记**。先 `zk_search` 查重，再用 `zk_new` 新建笔记、`zk_append` 续写、`zk_link` 加双链。用 `zk_daily` 记录当天事项。分层库新建普通笔记时要选类型或提供有效的 group 目录。正文自己写了 `## Summary` 之类的模板小节也没关系，建完会并进模板槽；返回里的 `id` / `sections` 够核对形状，不必再读一遍。
 - **PTC（run_code）里**。工具是程序里的 typed stub：只读用 `Promise.all` 并发，写用普通 `for` 循环（写调用本身串行）；`zk_new` 传 `on_conflict: "skip"` 撞名不中断，`zk_link` 默认 `ok:false` 软失败、要失败即停传 `strict: true`。每轮是新进程，别指望上一轮的变量。
-- **管理记忆**。宿主支持注入时，笔记本的 `AGENTS.md`、`USER.md` 和 `MEMORY.md` 随每步系统提示载入。可选的 `PERSONA.md` 单独注入，超出人格上限会告警，正文仍完整保留。用 `zk_context` 看注入内容和余量，用 `zk_memory_report` / `zk_dream` 核对来源及裁决，再用 `zk_memory_write` 预演追加、复核或纠错，经确认后执行。记忆条目格式和整理流程见 [记忆注入](docs/features/memory.md)。
+- **管理记忆**。宿主支持注入时，笔记本的 `AGENTS.md`、`USER.md` 和 `MEMORY.md` 随每步系统提示载入。可选的 `PERSONA.md` 单独注入，超出人格上限会告警，正文仍完整保留。用 `zk_context` 看注入内容和余量，用 `zk_memory_report` / `zk_dream` 核对来源及裁决，再用 `zk_memory_write` 预演追加、退役或复核，经确认后执行。修改现有条目时直接编辑 `MEMORY.md`。记忆条目格式和整理流程见 [记忆注入](docs/features/memory.md)。
 
 「工具」中的**技能优先**默认关闭。开启并保存后重载插件或重启 DSH，先用 `skill` 加载 `zdiary`，再按指引用 `zdiary_open` 选档（`read` → `write` → `read_write` → `all`，写笔记直接开 `write`）。恢复会话时先重载技能，即可继续使用已保存的档位。详见 [技能优先](docs/features/zk-tools.md#技能优先)。
 
@@ -83,7 +83,7 @@ zk-kit doctor
 
 ## 开发
 
-插件在 `package.json` 中按提交锁定 `zk-kit-core`，构建时将核心运行文件复制到 `dist/zk-kit-core/`。笔记操作、记忆解析、来源解析、证据追踪及复核 / 纠错共用核心实现；DSH 保留中文模板、注入预算、工具与界面适配。更新核心依赖时先在核心仓库构建并发布含 `dist/` 的提交，再更新插件的核心 SHA，运行 `bun install` 和 `bun run check`。
+插件在 `package.json` 中按标签锁定 `zk-kit-core`，构建时将核心运行文件复制到 `dist/zk-kit-core/`。笔记操作、记忆解析、来源解析、证据追踪及复核共用核心实现；DSH 保留中文模板、注入预算、工具与界面适配。更新核心依赖时先在核心仓库构建并推送含 `dist/` 的标签，再更新插件的核心依赖标签，运行 `bun install` 和 `bun run check`。
 
 - `bun run typecheck`、`bun run build` 和 `bun run test` 核对源码与构建。测试需要真实 zk，跳过集成测试会判失败。可用 `ZK_BIN=/path/to/zk bun run check` 指定二进制。
 - `bun run smoke` 验证构建后的工具和路由，并运行 `bun run docs`。后者在临时笔记本执行 README 和 `docs/features/` 中整块的 `zk-kit` 示例。

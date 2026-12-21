@@ -16,7 +16,6 @@ import { entryPointLines, entryPointsOf } from './lib/entry-points.js';
 import { archivedCounterparts, describeCounterEntries } from './lib/archive-probe.js';
 import { dreamNotebook, STALE_DAYS, verifyMemoryClaim } from './lib/dream.js';
 import { isVerificationVerdict, readMemoryVerifications } from './lib/memory-verification.js';
-import { correctMemoryClaim } from './lib/memory-correction.js';
 import { tidyTags } from './lib/tidy.js';
 const HELP = `zk-kit —— dsh-zdiary-kit 的命令行
 
@@ -41,7 +40,6 @@ const HELP = `zk-kit —— dsh-zdiary-kit 的命令行
   zk-kit dream [--days N]             晋升材料与记忆依据（只读）
   zk-kit verify <claim-id> --verdict pending|supported|contradicted|insufficient
   zk-kit verify --history            读取复核历史
-  zk-kit correct <claim-id> --replacement '- 新结论 (YYYY-MM-DD) [[notes/source]]' [--confirm]
   zk-kit tidy [--fix]                 收掉正文里与 frontmatter 重复的标签段（默认预演；--fix 才落盘，幂等）
   zk-kit query [-- <zk list 参数>]     透传 zk list（--notebook-dir / --format / -x 会被替换掉）
   zk-kit index                        重建索引
@@ -732,12 +730,6 @@ async function main() {
             if (!pos[0] || !isVerificationVerdict(verdict))
                 throw new ZkError('用法：zk-kit verify <claim-id> --verdict pending|supported|contradicted|insufficient');
             print(await verifyMemoryClaim(cfg, pos[0], verdict), json);
-            return;
-        }
-        case 'correct': {
-            if (!pos[0] || !str(flags.replacement))
-                throw new ZkError('用法：zk-kit correct <claim-id> --replacement <条目> [--confirm]');
-            print(await correctMemoryClaim(cfg, { claimId: pos[0], replacement: str(flags.replacement), confirm: flags.confirm === true, expectStamp: str(flags['expect-stamp']) || undefined }), json);
             return;
         }
         case 'tidy': {

@@ -42,17 +42,17 @@
 **Does not own.** MEMORY.md 写什么（agent 按 AGENTS.md 直接改文件，git diff 可审）；
 哪些记忆该晋升（语义判断是 agent 的活，插件只做机械截断）；`MEMORY.md` 的写入路径 ——
 它由人和 agent 直接编辑，`zk_append` / `zk_link` / `zk_supersede` 都会拒绝（追加会把记忆变成流水账，也丢掉「谁改的」这条审计线；后者还会把文件搬进 archive/）。
-唯一的工具写入入口是 `zk_memory_write`：`add` / `retire` 仍追加并记录 DREAMS.md 审计；`verify` / `correct` 复用 core 的复核、纠错机制。语义判断仍由人裁决，插件不自动判真、不自动纠错。
+`zk_memory_write` 的 `add` / `retire` 追加条目并记录 `DREAMS.md` 审计，`verify` 保存复核裁决。
 
 ### 复核与纠错
 
 1. 用 `zk_memory_report` 或 `zk_dream` 得到完整 `claimId`；后者还给出来源、证据可达状态与上次裁决。可达性不等于结论正确。
 2. 人核对证据后，用 `zk_memory_write` 的 `action: verify, claim_id, verdict` 预演；确认后传 `dry_run: false`。裁决可为 `pending`、`supported`、`contradicted`、`insufficient`；历史保存在 `.zk/memory-verifications.json`，也可用 `zk-kit verify --history --json` 查看。
-3. 若需纠错，使用 `action: correct, claim_id, entry` 预演，查看直接来源和完全匹配的规则影响范围。新条目需带日期及可直接解析的活来源路径。确认后带 `expect_stamp` 和 `dry_run: false` 执行；保留原条目为退役历史，再检查 Recall 是否仍显示旧结论。影响范围并非全库语义审计，相关笔记仍需人工复核。
+3. 确认结论需要修改后，直接编辑 `MEMORY.md`，更新日期和来源链接。用 `zk_lint` 检查链接，再用 `zk_recall` 查看当前召回结果。
 
-CLI 也支持 `zk-kit verify <claim-id> --verdict <verdict>` 和 `zk-kit correct <claim-id> --replacement '<条目>'`（默认预演，`--confirm` 才写）。
+CLI 也支持 `zk-kit verify <claim-id> --verdict <verdict>`。
 
-**技能优先时的操作顺序。** [技能优先](zk-tools.md#技能优先) 不改用户模板或记忆注入。先用 `skill` 加载 `zdiary`，再按指引用 `zdiary_open` 选档。周审用只读 `zk_lint` → `zk_dream` 收集材料，交给人裁决。确认要写记忆后：核对本会话固定的笔记本、预算与来源原文，仅用 `zk_memory_write` 预演，确认后带预演的 `expect_stamp` 写入。不支持的改写应交给人处理。
+**技能优先时的操作顺序。** [技能优先](zk-tools.md#技能优先) 不改用户模板或记忆注入。先用 `skill` 加载 `zdiary`，再按指引用 `zdiary_open` 选档。周审用只读 `zk_lint` → `zk_dream` 收集材料，交给人裁决。追加、退役或记录裁决时，核对本会话固定的笔记本、预算与来源原文，用 `zk_memory_write` 预演，确认后带预演的 `expect_stamp` 写入。
 
 **人格层。** `PERSONA.md` 与 `MEMORY.md` 同级：根目录 meta，人类所有，
 `zk_append` / `zk_new` / `zk_link` / `zk_supersede` 一律拒绝写入或搬移。

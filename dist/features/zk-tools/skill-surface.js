@@ -27,7 +27,7 @@ const skill = {
 ## 记忆与周审
 
 - **写记忆**：用 \`zk_context\` 核对当前库和记忆预算，读原文核对结论、日期和来源路径。直接修改 \`MEMORY.md\` / \`USER.md\` 只用 \`zk_memory_write\`：先以 \`dry_run: true\` 预演，用户确认后以 \`dry_run: false\` 执行，并把预演返回的 \`stamp\` 传给 \`expect_stamp\`。工具不支持的改写交给用户处理。
-- **周审**：先运行只读的 \`zk_lint\` 和只读的 \`zk_dream\`，核对来源后等用户裁决。用 \`zk_memory_write\` 的 verify（claim_id、verdict）记录裁决，correct（claim_id、entry）纠错并保留历史；仍须预演并经用户确认。
+- **周审**：先运行只读的 \`zk_lint\` 和只读的 \`zk_dream\`，核对来源后等用户裁决。用 \`zk_memory_write\` 的 verify（claim_id、verdict）预演并经用户确认后记录裁决。经用户确认需修改结论时，直接编辑 \`MEMORY.md\` 并检查来源链接。
 `,
 };
 export function disposeRegistrations(disposers) {

@@ -508,8 +508,8 @@ dirty 留到下次读。**回退只允许落在完整 db 上**：db 不完整（
 
 **记忆写路径.** `zk_memory_write` 是第一个写根目录 meta 的工具；
 所有 `zk_append` / `zk_new` / `zk_link` / `zk_supersede` 仍一律拒写 meta（`isMetaPath`）。
-入参 `target: MEMORY|USER`、`entry`（调用方给全文）、`action: add|retire|verify|correct`、`dry_run`（默认 true）、
-`expect_stamp`（可选，预演返回的 `fileStamp`）。`verify` / `correct` 仅支持 MEMORY，需 `claim_id`，分别带 `verdict` / `entry`；详见 [复核与纠错](memory.md#复核与纠错)。以下是追加动作的机械门：
+入参 `target: MEMORY|USER`、`entry`（调用方给全文）、`action: add|retire|verify`、`dry_run`（默认 true）、
+`expect_stamp`（可选，预演返回的 `fileStamp`）。`verify` 仅支持 MEMORY，需 `claim_id` 和 `verdict`。详见 [复核与纠错](memory.md#复核与纠错)。以下是追加动作的机械门：
 
 1. 形状：`splitMemoryEntries(entry)` 必须恰好一条顶层列表项，不带额外段落；
 2. 日期：`entryDate()` 要能解析出合法 `YYYY-MM-DD`（与 `memoryFormatDebt` 同一份口径）；
@@ -522,7 +522,7 @@ dirty 留到下次读。**回退只允许落在完整 db 上**：db 不完整（
 6. 落盘：`tmp + rename` 原子写，只往文件末尾追加；每次真写把 pre-image 摘要（前 40 行 / 4000 字）与一行 diff
    追加到 `DREAMS.md`。
 
-**边界**：追加动作不替换 / 合并现有条目、不自动补日期 / 来源；`correct` 依据用户选择的 claim_id 替换并退役原条目，保留历史，不自动裁决语义。
+**边界**：追加动作不替换或合并现有条目，也不自动补日期和来源。修改现有条目时直接编辑 `MEMORY.md`。
 `WORKFLOW_TEMPLATE` 的「改 MEMORY.md 之前」补一行「先 `zk_memory_write` 预演」；`zk_context` 保持只读预览。
 **成本**：格式门要核实标题式来源，走一次 `scanNotes`（**1 个 zk 子进程**，与 `zk_lint` 同口径）；
 容量 / 日期 / 并发门都是纯 JS。

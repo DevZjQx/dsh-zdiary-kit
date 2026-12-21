@@ -34,7 +34,6 @@ import { dreamNotebook, STALE_DAYS, verifyMemoryClaim } from '../../lib/dream.js
 import { VERDICTS, isVerificationVerdict, memoryClaimId } from '../../lib/memory-verification.js';
 import { splitMemoryEntries } from '../../lib/memory-format.js';
 import { fileStamp } from '../../lib/file-stamp.js';
-import { correctMemoryClaim } from '../../lib/memory-correction.js';
 import { memoryReport } from '../../lib/memory-report.js';
 const text = (value) => [{ type: 'text', text: value }];
 /** 错误 → 一行可读文案：ZkError 的 hint 是「照着做」的建议，别丢 */
@@ -1640,13 +1639,13 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
             description: '往 MEMORY.md / USER.md 末尾追加一条结论。默认 dry_run: true，只预演、不动盘；确认后传 dry_run: false 才真写。' +
                 '调用方给完整条目正文，插件只做机械门：必须是一条带 YYYY-MM-DD 与 [[来源]] 的顶层列表项、来源要解析到活笔记、新增不能让注入载荷超预算。' +
                 'action: retire 追加退役标记，不做容量门；语义判断全归调用方。' +
-                'verify 记录用户裁决，correct 按 claim_id 纠错（保留旧条目）；两者仅 MEMORY，仍须确认后执行。',
+                'verify 记录用户裁决，仅支持 MEMORY，仍须确认后执行。',
             parameters: {
                 type: 'object',
                 properties: {
                     target: S.enum('写哪份：MEMORY 或 USER（根目录 MEMORY.md / USER.md）', ['MEMORY', 'USER']),
-                    action: S.enum('add 默认追加；retire 追加退役标记；verify 保存复核；correct 替换并退役旧条目', ['add', 'retire', 'verify', 'correct']),
-                    claim_id: S.str('verify/correct 必填，来自 zk_memory_report 或 zk_dream'),
+                    action: S.enum('add 默认追加；retire 追加退役标记；verify 保存复核', ['add', 'retire', 'verify']),
+                    claim_id: S.str('verify 必填，来自 zk_memory_report 或 zk_dream'),
                     verdict: S.enum('verify 用户裁决', VERDICTS),
                     entry: S.str('完整条目正文，与 AGENTS.md 模板同口径，例：' +
                         '`- 结论（2026-11-12）[[notes/sources/来源笔记.md]]`；' +
@@ -1662,17 +1661,11 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                     notebook: { type: 'string' },
                     claimId: { type: 'string' },
                     evidenceStatus: { type: 'string' },
-                    affectedNotes: { type: 'array', items: { type: 'string' } },
-                    affectedRules: { type: 'array', items: { type: 'string' } },
-                    impactComplete: { type: 'boolean' },
-                    recallChecked: { type: 'boolean' },
-                    replacementRecalled: { type: 'boolean' },
-                    staleClaimPresent: { type: 'boolean' },
                     accepted: { type: 'boolean' },
                     rejection: { type: 'string' },
                     detail: { type: 'string' },
                     target: { type: 'string' },
-                    action: { type: 'string', enum: ['add', 'retire', 'verify', 'correct'] },
+                    action: { type: 'string', enum: ['add', 'retire', 'verify'] },
                     dryRun: { type: 'boolean' },
                     performed: { type: 'boolean' },
                     source: { type: 'string' },
@@ -1701,9 +1694,9 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
             },
             async run(args, env) {
                 const cfg = configFor(env.workspace, env.sessionId);
-                if (args.action === 'verify' || args.action === 'correct') {
+                if (args.action === 'verify') {
                     if (args.target && args.target !== 'MEMORY')
-                        throw new Error('复核与纠错仅支持 MEMORY');
+                        throw new Error('复核仅支持 MEMORY');
                     const claimId = String(args.claim_id ?? '');
                     if (!/^[a-f0-9]{64}$/.test(claimId))
                         throw new Error('需要完整 claim_id');
@@ -1713,22 +1706,18 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                     if (args.expect_stamp && args.expect_stamp !== stamp)
                         throw new Error('MEMORY 已变化，请重新预演');
                     const common = { notebook: cfg.notebook, target: 'MEMORY.md', action: args.action, claimId, stamp, dryRun, accepted: true, rejection: '', performed: false };
-                    if (args.action === 'verify') {
-                        if (!isVerificationVerdict(args.verdict))
-                            throw new Error('需要 verdict');
-                        const claim = splitMemoryEntries(fs.readFileSync(file, 'utf8')).find((entry) => memoryClaimId(entry) === claimId);
-                        if (!claim)
-                            throw new Error('结论已变化，请重新运行 zk_dream');
-                        if (dryRun)
-                            return { ...common, detail: `预演：将记录 ${args.verdict} 裁决`, diff: claim };
-                        const record = await verifyMemoryClaim(cfg, claimId, args.verdict, env.signal);
-                        return { ...common, performed: true, detail: `已记录 ${record.verdict} 裁决`, evidenceStatus: record.evidenceStatus };
-                    }
-                    const r = await correctMemoryClaim(cfg, { claimId, replacement: String(args.entry ?? ''), confirm: !dryRun, expectStamp: stamp });
-                    return { ...common, stamp: r.stamp, performed: r.memoryChanged, detail: dryRun ? '预演：替换结论并保留旧条目；影响范围仅直接链接与完全匹配的规则' : '纠错已执行，旧条目保留为历史',
-                        diff: r.replacement, affectedNotes: r.affectedNotes, affectedRules: r.affectedRules, impactComplete: r.impact.complete,
-                        recallChecked: r.recall.checked, replacementRecalled: r.recall.foundReplacement, staleClaimPresent: r.recall.staleClaimPresent };
+                    if (!isVerificationVerdict(args.verdict))
+                        throw new Error('需要 verdict');
+                    const claim = splitMemoryEntries(fs.readFileSync(file, 'utf8')).find((entry) => memoryClaimId(entry) === claimId);
+                    if (!claim)
+                        throw new Error('结论已变化，请重新运行 zk_dream');
+                    if (dryRun)
+                        return { ...common, detail: `预演：将记录 ${args.verdict} 裁决`, diff: claim };
+                    const record = await verifyMemoryClaim(cfg, claimId, args.verdict, env.signal);
+                    return { ...common, performed: true, detail: `已记录 ${record.verdict} 裁决`, evidenceStatus: record.evidenceStatus };
                 }
+                if (args.action && args.action !== 'add' && args.action !== 'retire')
+                    throw new Error('未知的记忆写入动作');
                 // 不 ensureNotebook：预演不该顺手建库。索引只为核实 [[来源]]，扫不全就只放路径式来源过。
                 let index = { byTitle: new Map(), byId: new Map() };
                 let indexComplete = false;
@@ -1753,7 +1742,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
             },
             render(_args, value) {
                 const v = value;
-                if (String(v.action) === 'verify' || String(v.action) === 'correct')
+                if (String(v.action) === 'verify')
                     return text(JSON.stringify(value, null, 2));
                 const lines = [];
                 if (!v.accepted) {

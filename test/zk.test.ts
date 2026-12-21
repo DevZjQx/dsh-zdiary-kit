@@ -8610,8 +8610,8 @@ describe('zk_memory_report：MEMORY 条目与检索命中观测', () => {
     } finally { restore() }
   })
 
-  it('复核与纠错闭环：工具预演、用户确认、CLI 历史、召回与注入一致', async () => {
-    const { c, dir } = await setup('nb-memory-correction')
+  it('复核闭环：工具预演、用户确认、直接编辑与 CLI 历史', async () => {
+    const { c, dir } = await setup('nb-memory-verification')
     try {
       const file = path.join(dir, 'MEMORY.md')
       const history = path.join(dir, '.zk', 'memory-verifications.json')
@@ -8640,16 +8640,9 @@ describe('zk_memory_report：MEMORY 条目与检索命中观测', () => {
       expect(fs.existsSync(history)).toBe(false)
       expect((await run({ ...verify, dry_run: false, expect_stamp: review.stamp })).performed).toBe(true)
       expect((await memoryReportLib.memoryReport(c)).entries[0]!.verdict).toBe('contradicted')
-      const correction = { action: 'correct', claim_id: claimId, entry: replacement }
-      const preview = await run(correction)
-      expect(preview.performed).toBe(false)
+      await expect(writer.execute({ action: 'correct', claim_id: claimId, entry: replacement, dry_run: false }, env())).rejects.toThrow()
       expect(fs.readFileSync(file, 'utf8')).toBe(old + '\n')
-      await expect(run({ ...correction, dry_run: false, expect_stamp: 'stale' })).rejects.toThrow(/重新预演/)
-      const applied = await run({ ...correction, dry_run: false, expect_stamp: preview.stamp })
-      expect(applied.performed).toBe(true)
-      expect(applied.recallChecked).toBe(true)
-      expect(applied.staleClaimPresent).toBe(false)
-      expect(fs.readFileSync(file, 'utf8')).toContain('[superseded ')
+      fs.writeFileSync(file, replacement + '\n')
       expect(memory.buildMemoryPayload(c).text).toContain('新结论向西')
       expect(memory.buildMemoryPayload(c).text).not.toContain('旧结论向东')
       const next = await memoryReportLib.memoryReport(c)
