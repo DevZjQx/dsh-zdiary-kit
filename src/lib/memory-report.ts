@@ -23,6 +23,8 @@ import { retireEntrySummary, sourceTargetsOf } from './retire.ts'
 import { resolveWikiTarget, wikiIndex } from './wikilink.ts'
 import type { WikiStatus } from './wikilink.ts'
 import { hasNotebook, MAX_SCAN, scanNotes } from './zk.ts'
+import { memoryClaimId, readMemoryVerifications } from './memory-verification.ts'
+import type { VerificationVerdict } from './memory-verification.ts'
 
 /** hot 的界：最近这么多天内观测到命中。与 warm 的 RECALL_PROTECT_DAYS = 30 配对使用。 */
 export const HOT_DAYS = 7
@@ -38,6 +40,8 @@ export interface MemoryReportSource {
 }
 
 export interface MemoryReportEntry {
+  claimId: string
+  verdict: VerificationVerdict
   /** 条目首行摘要（≤100 字，与 dream 的 retireCandidates 同一份口径） */
   entry: string
   /** YYYY-MM-DD；没有可解析的日期时为空串 */
@@ -164,7 +168,10 @@ export async function memoryReport(
     }
   }
 
+  const verdicts = new Map(readMemoryVerifications(cfg).map((record) => [record.claimId, record.verdict]))
   const entries: MemoryReportEntry[] = shown.map(({ entry, date, last, ageDays, band, targets }) => ({
+    claimId: memoryClaimId(entry),
+    verdict: verdicts.get(memoryClaimId(entry)) ?? 'pending',
     entry: retireEntrySummary(entry),
     date,
     ageDays,

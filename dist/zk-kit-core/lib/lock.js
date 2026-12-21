@@ -1,15 +1,17 @@
 /**
- * 跨进程文件锁：O_EXCL 建锁文件，临界区就几毫秒（读-合并-写配置）。
+ * Cross-process file lock: create a lock file with O_EXCL; the critical section is a few milliseconds
+ * (read-merge-write config).
  *
- * 为什么同步：writeConfig 是同步 API（CLI / 设置页 / 测试共用），改异步会一路传染。
- * 临界区不 await、不回调宿主，阻塞时间 = 一次读盘 + 一次写盘；拿不到锁时最多等 3 秒。
+ * Why synchronous: writeConfig is a synchronous API (shared by CLI / settings page / tests), and making it
+ * async would spread everywhere. The critical section does not await or call back into the host; blocking
+ * time is one disk read + one disk write, waiting at most 3 seconds when the lock is held.
  *
- * 崩溃留下的锁按 mtime 判 stale（默认 15 秒）—— 临界区远小于这个值，
- * 正常持锁者不会被动清理；被清理后两个写者仍靠 O_EXCL 决出唯一赢家。
+ * Locks left by crashes are considered stale by mtime (default 15 seconds) — the critical section is far
+ * shorter, so active holders are not evicted; after eviction, two writers still decide a unique winner via O_EXCL.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-/** 同步睡一会儿：Atomics.wait 不烧 CPU；个别运行时不让主线程 wait 就退回自旋 */
+/** Synchronous sleep: Atomics.wait avoids burning CPU; fall back to spinning if a runtime forbids main-thread wait */
 function sleepSync(ms) {
     try {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -24,11 +26,11 @@ function isStale(file, staleMs) {
         return Date.now() - fs.statSync(file).mtimeMs > staleMs;
     }
     catch {
-        // 刚被别人释放：当作不 stale，下一轮重试 EEXIST / 成功
+        // Just released by someone else: treat as not stale and retry EEXIST / succeed next round
         return false;
     }
 }
-/** 在锁文件上跑 fn；拿不到锁就抛（调用方决定怎么报给用户） */
+/** Run fn under the file lock; throws if the lock cannot be acquired (caller decides how to report it) */
 export function withFileLockSync(file, fn, opts = {}) {
     const timeoutMs = opts.timeoutMs ?? 3000;
     const staleMs = opts.staleMs ?? 15_000;
@@ -55,11 +57,11 @@ export function withFileLockSync(file, fn, opts = {}) {
                 try {
                     fs.rmSync(file, { force: true });
                 }
-                catch { /* 别人也在清：下一轮再说 */ }
+                catch { /* someone else is also cleaning: try next round */ }
                 continue;
             }
             if (Date.now() - started > timeoutMs) {
-                throw new Error(`等锁超时：另一个进程正在写（${file}）；稍后重试`);
+                throw new Error(`Timed out waiting for lock: another process is writing (${file}); try again later`);
             }
             sleepSync(pollMs);
         }
@@ -71,10 +73,10 @@ export function withFileLockSync(file, fn, opts = {}) {
         try {
             fs.closeSync(fd);
         }
-        catch { /* 已经关了 */ }
+        catch { /* already closed */ }
         try {
             fs.rmSync(file, { force: true });
         }
-        catch { /* 被 stale 清理抢走了 */ }
+        catch { /* already removed by stale cleanup */ }
     }
 }

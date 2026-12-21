@@ -42,8 +42,15 @@
 **Does not own.** MEMORY.md 写什么（agent 按 AGENTS.md 直接改文件，git diff 可审）；
 哪些记忆该晋升（语义判断是 agent 的活，插件只做机械截断）；`MEMORY.md` 的写入路径 ——
 它由人和 agent 直接编辑，`zk_append` / `zk_link` / `zk_supersede` 都会拒绝（追加会把记忆变成流水账，也丢掉「谁改的」这条审计线；后者还会把文件搬进 archive/）。
-唯一的例外是 `zk_memory_write`：它按机械门只往末尾追加一条调用方给的结论，并往 `DREAMS.md` 追加改前摘要与 diff；
-不替换 / 合并 / 改写已有条目，也不自动判断该写什么，语义判断仍在调用方。
+唯一的工具写入入口是 `zk_memory_write`：`add` / `retire` 仍追加并记录 DREAMS.md 审计；`verify` / `correct` 复用 core 的复核、纠错机制。语义判断仍由人裁决，插件不自动判真、不自动纠错。
+
+### 复核与纠错
+
+1. 用 `zk_memory_report` 或 `zk_dream` 得到完整 `claimId`；后者还给出来源、证据可达状态与上次裁决。可达性不等于结论正确。
+2. 人核对证据后，用 `zk_memory_write` 的 `action: verify, claim_id, verdict` 预演；确认后传 `dry_run: false`。裁决可为 `pending`、`supported`、`contradicted`、`insufficient`；历史保存在 `.zk/memory-verifications.json`，也可用 `zk-kit verify --history --json` 查看。
+3. 若需纠错，使用 `action: correct, claim_id, entry` 预演，查看直接来源和完全匹配的规则影响范围。新条目需带日期及可直接解析的活来源路径。确认后带 `expect_stamp` 和 `dry_run: false` 执行；保留原条目为退役历史，再检查 Recall 是否仍显示旧结论。影响范围并非全库语义审计，相关笔记仍需人工复核。
+
+CLI 也支持 `zk-kit verify <claim-id> --verdict <verdict>` 和 `zk-kit correct <claim-id> --replacement '<条目>'`（默认预演，`--confirm` 才写）。
 
 **技能优先时的操作顺序。** [技能优先](zk-tools.md#技能优先) 不改用户模板或记忆注入。先用 `skill` 加载 `zdiary`，再按指引用 `zdiary_open` 选档。周审用只读 `zk_lint` → `zk_dream` 收集材料，交给人裁决。确认要写记忆后：核对本会话固定的笔记本、预算与来源原文，仅用 `zk_memory_write` 预演，确认后带预演的 `expect_stamp` 写入。不支持的改写应交给人处理。
 
@@ -75,12 +82,12 @@
 `zk_lint` 的 `memoryLinks` 只做机械核对：先按稳定 id 查（`[[<id>]]` → 该笔记当前路径），
 未命中再走原路径 → 加 `.md` → `archive/` 下同名 → 活笔记标题 / 文件名，
 旧路径在 `archive/` 下找到同名（或活文件带 `status: superseded`）报 `superseded`，都找不到报 `missing`；
-显式写 `archive/` 的链接是有意引用，不算漂移；另数 MEMORY.md 里有多少活条目没附链接（USER 不计；
+活 MEMORY 条目里显式写 `archive/` 的链接也报来源废弃；条目以外的历史引用不算漂移。另数 MEMORY.md 里有多少活条目没附链接（USER 不计；
 `[[   ]]` 这种空目标不算来源）。`unlinked` / `undated` 与注入提示、记忆页共用 `memoryFormatDebt()`，
 同一份 MEMORY 不会在三处给出三个数。
 另有三项，都只报告：`undated`（条目首行没有 `YYYY-MM-DD`，退役行不计）、`retired`（`- [superseded …]` 条目数）、
 `retiredBroken`（退役行的 `→ [[新结论]]` 解析不到活笔记）。注入会省略退役条目（notice 说明省略了几条），
-但文件不删、不改 —— 「注入 = 文件原文」收窄为「注入 = 原文去掉退役条目」。
+但文件不删、不改。已确认来源路径废弃的活条目也会从注入、Recall 入口和容量淘汰预告中排除（`blockedEntries` / `files[].blockedWords`）；源文件变动会使缓存失效。标题或 ID 的不确定匹配不触发注入拦截；错误或未知来源仍由 lint / dream 报告。
 
 **MEMORY 不只当注入载荷。** 宿主支持注入时 MEMORY 正文每轮都在系统提示里，
 缺的不是「可见」，是「可导航」。

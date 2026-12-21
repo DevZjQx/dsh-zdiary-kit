@@ -1,11 +1,11 @@
 /**
- * 日期口径（3.1）：`YYYY-MM-DD` 的严格校验只写一份。
+ * Date rules (3.1): strict `YYYY-MM-DD` validation lives in one place.
  *
- * 为什么单独一层：`zk_lint` 的 90 天窗口、`zk_dream` 的 noteDate 判的其实是同一件事 ——
- * 「这串是不是一天」。各写一份就会在边界上漂移（`2026-02-30` 一边认、一边不认）。
- * 这里只有纯函数、不 import 任何东西：被 lint / dream / timeline 共用，不能反向依赖它们。
+ * Why a separate layer: the 90-day window in `zk_lint` and noteDate in `zk_dream` check the same thing —
+ * "is this string a real day". Duplicating it drifts at the edges (`2026-02-30` accepted by one, rejected by another).
+ * This module only contains pure functions and imports nothing: shared by lint / dream / timeline, never depending on them.
  */
-/** 严格的 YYYY-MM-DD（2 月 30 日、13 月都不算） */
+/** Strict YYYY-MM-DD (Feb 30 and month 13 are invalid) */
 export function isDayString(value) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value))
         return false;

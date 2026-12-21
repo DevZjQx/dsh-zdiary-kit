@@ -1,26 +1,37 @@
 /**
- * `[[链接]]` 的解析口径（lint 与 dream 共用）。
+ * `[[link]]` resolution rules (shared by lint and dream).
  *
- * 为什么要抽出来：`zk_lint` 查「MEMORY 里的来源链接还指向活笔记吗」，`zk_dream` 查
- * 「这条候选是不是已经晋升进 MEMORY 了」—— 两处都要回答同一个问题（这个 `[[目标]]` 现在对应哪篇笔记），
- * 各写一份的话，解析顺序迟早分叉，于是同一份 MEMORY 在两个工具里给出不同答案。
+ * Why extracted: `zk_lint` asks "do source links in MEMORY still point to live notes", and `zk_dream` asks
+ * "has this candidate already been promoted into MEMORY" — both must answer the same question (which note
+ * does this `[[target]]` map to now). Duplicating the resolution order would eventually diverge and the same
+ * MEMORY would get different answers from the two tools.
  *
- * 顺序固定：原路径 → 加 `.md` → `archive/` 下同名 → 索引中的 ID → 活笔记标题 / 文件名。
- * 归档标题**不**反查：归档默认不进检索，再造一套索引就成了第二真相。
- * 索引没扫全时不把「没找到」当「不存在」：返回 `unknown`，由调用方决定怎么措辞。
+ * Fixed order: literal path → with `.md` → same name under `archive/` → ID in index → live note title / filename.
+ * Archive titles are **not** reverse-looked-up: archives are excluded from search by default; another index
+ * would be a second source of truth.
+ * When the index scan is incomplete, "not found" is not "does not exist": return `unknown` and let the caller choose wording.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { withoutFences } from './fence.js';
 import { parseFrontmatter } from './frontmatter.js';
-/** `[[路径]]` / `[[路径|别名]]` / `[[路径#小节]]` 都认，取路径部分 */
-export const WIKI_LINK = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
-/** 标题归一化：压空白 + 小写，不改字（中文不受影响，也不会把「A B」和「AB」当成同一个） */
+/** Accepts `[[path]]` / `[[path|alias]]` / `[[path#section]]`, capturing the path and optional fragment. */
+export const WIKI_LINK = /\[\[([^\]|#]+)(?:#([^\]|]*))?(?:\|[^\]]*)?\]\]/g;
+export function isSessionEvidenceTarget(target) {
+    return /^raw\/.*\.jsonl$/i.test(target);
+}
+export function wikiLinkTargets(text) {
+    return withoutFences(text).split('\n')
+        .flatMap((line) => Array.from(line.matchAll(WIKI_LINK), (match) => match[1].trim()))
+        .filter(Boolean);
+}
+/** Normalize title: collapse whitespace + lowercase without altering characters (CJK unaffected; "A B" != "AB") */
 export function normalizeTitle(title) {
     return String(title ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 /**
- * 「同一篇」的身份键：有稳定 id 就只看 id，老笔记 / 日记退回 path。
- * 改名 / 移动 / 重建索引不会改 frontmatter 里的 id，所以这个键不随检索地址漂移。
+ * Identity key for "same note": use the stable id when present, otherwise fall back to path for old notes / journals.
+ * Rename / move / reindex does not change the frontmatter id, so this key does not drift with search addresses.
  */
 export function noteKey(note) {
     const id = String(note.id ?? '').trim();
@@ -64,35 +75,81 @@ function fileStatus(abs) {
 function relOf(cfg, abs) {
     return path.relative(cfg.notebook, abs).split(path.sep).join('/');
 }
-/** 把一个 `[[目标]]` 落到具体文件上：活笔记 / 已归档（含手工 status）/ 不存在 / 未能确认 */
-export function resolveWikiTarget(cfg, target, index, completeness = 'complete') {
-    const rel = String(target ?? '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+function targetPath(target) {
+    return target.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+}
+/** Resolve only the literal path (including the old path of an archived note), never an index guess. */
+function resolveWikiPath(cfg, rel, observe) {
     if (!rel)
-        return { status: 'missing', path: '', explicit: false };
+        return undefined;
     const candidates = /\.md$/i.test(rel) ? [rel] : [rel, `${rel}.md`];
     const archive = cfg.archiveDir.replace(/\/+$/, '');
     for (const candidate of candidates) {
         const abs = path.resolve(cfg.notebook, candidate);
-        if (!insideNotebook(cfg, abs) || !isFile(abs))
+        if (!insideNotebook(cfg, abs))
+            continue;
+        observe?.(abs);
+        if (!isFile(abs))
             continue;
         const hit = relOf(cfg, abs);
-        // 显式写 archive/ 路径 = 有意引用旧结论（supersede 就是这样重写入链的），不算漂移
+        // An explicit archive/ path = intentional reference to an old conclusion (supersede rewrites links this way), not drift
         if (hit === archive || hit.startsWith(`${archive}/`)) {
             return { status: 'archived', path: hit, explicit: true };
         }
         return { status: fileStatus(abs), path: hit, explicit: false };
     }
-    // 链接还停在废弃前的路径：文件已经搬进 archive/ —— 这正是要抓的漂移
+    // Link still uses the pre-archive path while the file moved into archive/ — exactly the drift to catch
     if (!rel.startsWith(`${archive}/`)) {
         for (const candidate of candidates) {
             const abs = path.resolve(cfg.notebook, archive, candidate);
-            if (!insideNotebook(cfg, abs) || !isFile(abs))
+            if (!insideNotebook(cfg, abs))
+                continue;
+            observe?.(abs);
+            if (!isFile(abs))
                 continue;
             return { status: 'archived', path: relOf(cfg, abs), explicit: false };
         }
     }
-    // 稳定 ID 优先于标题；索引命中不是「活笔记」的证明，仍然核对文件状态。
-    // 这样路径 / 标题 / id 三种写法对 `status: superseded` 给同一个答案。
+}
+/** Only deterministic path matches can block a MEMORY entry. Titles and IDs may be absent or ambiguous. */
+export function supersededWikiPath(cfg, target, observe) {
+    const rel = targetPath(target);
+    if (isSessionEvidenceTarget(rel))
+        return undefined;
+    if (!rel.includes('/') && !/\.md$/i.test(rel))
+        return undefined;
+    const hit = resolveWikiPath(cfg, rel, observe);
+    return hit?.status === 'archived' ? hit.path : undefined;
+}
+/** Suggest a replacement only if the stored link currently resolves to a live file. */
+export function wikiReplacementPath(cfg, oldPath) {
+    let content;
+    try {
+        content = fs.readFileSync(path.join(cfg.notebook, oldPath), 'utf8');
+    }
+    catch {
+        return undefined;
+    }
+    const [target] = wikiLinkTargets(parseFrontmatter(content).fields['superseded-by'] ?? '');
+    if (!target)
+        return undefined;
+    const hit = resolveWikiPath(cfg, targetPath(target));
+    return hit?.status === 'live' ? hit.path : undefined;
+}
+/** Resolve a `[[target]]` to a concrete file: live / archived (including manual status) / missing / unknown */
+export function resolveWikiTarget(cfg, target, index, completeness = 'complete') {
+    const rel = targetPath(String(target ?? ''));
+    if (!rel)
+        return { status: 'missing', path: '', explicit: false };
+    // Dream checks raw Pi references separately, including their event fragments.
+    if (isSessionEvidenceTarget(rel))
+        return { status: 'unknown', path: '', explicit: false };
+    const direct = resolveWikiPath(cfg, rel);
+    if (direct)
+        return direct;
+    const archive = cfg.archiveDir.replace(/\/+$/, '');
+    // Stable ID takes precedence over title; an index hit does not prove "live", so still check file status.
+    // This makes path / title / id references give the same answer for `status: superseded`.
     const indexed = index?.byId.get(rel) ?? index?.byTitle.get(normalizeTitle(rel));
     if (indexed) {
         const abs = path.resolve(cfg.notebook, indexed);

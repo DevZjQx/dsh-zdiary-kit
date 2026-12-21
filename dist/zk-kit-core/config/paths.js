@@ -1,46 +1,48 @@
 /**
- * 路径常量（唯一真相）。
+ * Path constants (single source of truth).
  *
- * 分两处落盘，理由不同：
- *   · **配置 / 内置 zk / 缓存**在 ~/.dsh/zdiary —— 跟会话无关，换项目也复用；
- *   · **笔记本**默认在工作区内的 <workspace>/zdiary —— 会话文件策略（workspace-write）只放行工作区内的
- *     读/写，笔记本放外面的话 agent 连 Read/Edit 那些 .md 都要开 danger-full-access；放里面
- *     就只要 workspace-write，人和别的工具也看得见。
- * 插件自己在宿主进程里跑，用 node:fs / 子进程，不受这层策略约束 —— 但没必要让用户为了读日记去放宽权限。
+ * They live in two places for different reasons:
+ *   · **Config / managed zk / cache** live in ~/.dsh/zdiary — independent of sessions and reused across projects;
+ *   · **Notebook** defaults to <workspace>/zdiary inside the workspace — the session file policy (workspace-write)
+ *     only allows reads/writes inside the workspace. If the notebook lived outside it, the agent would need
+ *     danger-full-access just to Read/Edit those .md files; inside the workspace it only needs workspace-write,
+ *     and people and other tools can see it too.
+ * The plugin itself runs in the host process via node:fs / child processes and is not bound by that policy —
+ * but there is no reason to make users relax permissions just to read their journal.
  */
 import os from 'node:os';
 import path from 'node:path';
 export const HOME = os.homedir();
-/** DSH 自己的 home（尊重 $DSH_HOME，和宿主一致） */
+/** DSH's own home (respects $DSH_HOME, matching the host) */
 export const DSH_HOME = process.env.DSH_HOME
     ? path.resolve(process.env.DSH_HOME)
     : path.join(HOME, '.dsh');
-/** 插件工作目录（配置 / zk 二进制 / 缓存） */
+/** Plugin working directory (config / zk binary / cache) */
 export const WORK_DIR = path.join(DSH_HOME, 'zdiary');
 export const CFG_FILE = path.join(WORK_DIR, 'zdiary.config.json');
-/** 写配置时的跨进程锁（读不加锁：writeJson 是临时文件 + rename，读到的要么旧要么新） */
+/** Cross-process lock when writing config (reads take no lock: writeJson uses tmp + rename, so readers see old or new) */
 export const CFG_LOCK = path.join(WORK_DIR, 'zdiary.config.lock');
-/** 会话级笔记本选择：一个会话一份小文件，彼此不会覆盖 */
+/** Session-level notebook selection: one small file per session, so they never overwrite each other */
 export const SESSION_DIR = path.join(WORK_DIR, 'sessions');
-/** 插件托管的 zk 二进制（resolveZk 找不到系统 zk 时用这里） */
+/** Managed zk binary (used by resolveZk when no system zk is found) */
 export const BIN_DIR = path.join(WORK_DIR, 'bin');
 export const CACHE_DIR = path.join(WORK_DIR, 'cache');
 /**
- * 进程级工作区兜底：$DSH_WORKSPACE → 进程 cwd（每次现读）。
+ * Process-level workspace fallback: $DSH_WORKSPACE → process cwd (read fresh each time).
  *
- * 真正该用的是「调用方会话的工作区」：工具执行与提示词装配都由宿主把 agent.id 传进来，
- * 再反查 session cwd（见 lib/workspace.ts）。这里是拿不到会话时的退路 ——
- * 设置页、CLI、以及不带 agent 的裸装配，用的就是它。
+ * The intended value is "the caller session's workspace": the host passes agent.id into tool execution
+ * and prompt assembly, which then looks up the session cwd (see lib/workspace.ts). This function is the
+ * fallback when no session is available — the settings page, CLI, and bare assembly without an agent use it.
  */
 export function processWorkspace() {
     const env = String(process.env.DSH_WORKSPACE ?? '').trim();
     return env ? path.resolve(env) : process.cwd();
 }
-/** 默认笔记本位置：工作区内（可写根里），不是 ~/.dsh */
+/** Default notebook location: inside the workspace (under the writable root), not ~/.dsh */
 export function defaultNotebook(workspace = processWorkspace()) {
     return path.join(workspace, 'zdiary');
 }
-/** `~` 展开；空值原样返回 */
+/** Expand `~`; return empty values as-is */
 export function expandHome(p) {
     const s = String(p ?? '').trim();
     if (!s)
@@ -51,7 +53,7 @@ export function expandHome(p) {
         return path.join(HOME, s.slice(2));
     return s;
 }
-/** 相对路径按工作区解析（不是按进程 cwd —— 两者可能不是一回事） */
+/** Resolve relative paths against the workspace (not the process cwd — they can differ) */
 export function resolveInWorkspace(p, workspace = processWorkspace()) {
     return path.isAbsolute(p) ? path.resolve(p) : path.resolve(workspace, p);
 }

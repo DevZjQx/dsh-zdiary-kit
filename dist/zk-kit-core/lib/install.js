@@ -1,8 +1,8 @@
 /**
- * 安装内置 zk：下载官方 release → 解包到 ~/.dsh/zdiary/bin → 真跑一次 --version。
+ * Install managed zk: download the official release → unpack to ~/.dsh/zdiary/bin → actually run --version.
  *
- * 只信「跑得起来」这一条：下载完不验证能执行，就等于没装。
- * 镜像：设 ZK_DOWNLOAD_BASE（例如 https://ghproxy.example.com/https://github.com）可换源。
+ * Only "it runs" counts: downloading without verifying execution is not installed.
+ * Mirror: set ZK_DOWNLOAD_BASE (e.g. https://ghproxy.example.com/https://github.com) to change the source.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,14 +10,14 @@ import { BIN_DIR, CACHE_DIR } from '../config/paths.js';
 import { run } from './exec.js';
 import { zkAsset } from './platform.js';
 import { managedBin, versionOf, ZkError } from './zk.js';
-/** 给人看的一句话来源：装完要让用户知道刚才信任了谁 */
+/** Human-readable source label: after installation users should know whom they just trusted */
 export function sourceLabel(mirror) {
-    return mirror ? `自定义镜像 ${mirror}` : 'github.com';
+    return mirror ? `custom mirror ${mirror}` : 'github.com';
 }
 export async function installZk(version, signal) {
     const target = zkAsset(version);
     if (!target) {
-        throw new ZkError(`暂不支持自动安装（${process.platform}/${process.arch}）`, '请自己装一份 zk 并把路径填进设置 →「zk 路径」：https://github.com/zk-org/zk#installation');
+        throw new ZkError(`Automatic installation is not supported on this platform (${process.platform}/${process.arch})`, 'Install zk yourself and set its path under Settings → "zk path": https://github.com/zk-org/zk#installation');
     }
     const mirror = (process.env.ZK_DOWNLOAD_BASE ?? '').replace(/\/+$/, '') || null;
     fs.mkdirSync(BIN_DIR, { recursive: true });
@@ -28,34 +28,34 @@ export async function installZk(version, signal) {
         res = await fetch(target.url, { signal, redirect: 'follow' });
     }
     catch (err) {
-        throw new ZkError('下载 zk 失败：' + String(err instanceof Error ? err.message : err), '检查网络，或用 ZK_DOWNLOAD_BASE 指定镜像；也可以自己装 zk 后填「zk 路径」');
+        throw new ZkError('Failed to download zk: ' + String(err instanceof Error ? err.message : err), 'Check your network or set a mirror with ZK_DOWNLOAD_BASE; alternatively install zk yourself and set "zk path"');
     }
     if (!res.ok || !res.body) {
-        throw new ZkError(`下载 zk 失败：HTTP ${res.status}`, target.url);
+        throw new ZkError(`Failed to download zk: HTTP ${res.status}`, target.url);
     }
     fs.writeFileSync(tarFile, Buffer.from(await res.arrayBuffer()));
     try {
         await run('tar', ['-xzf', tarFile, '-C', BIN_DIR, target.bin], { signal, timeoutMs: 120_000 });
     }
     catch (err) {
-        throw new ZkError('解包失败（需要系统 tar）', String(err instanceof Error ? err.message : err) + ' —— 也可以手动解包后把 zk 放到 ' + BIN_DIR);
+        throw new ZkError('Failed to unpack (requires system tar)', String(err instanceof Error ? err.message : err) + ' — or unpack manually and place zk in ' + BIN_DIR);
     }
     finally {
         try {
             fs.unlinkSync(tarFile);
         }
-        catch { /* 缓存目录里残留也无所谓 */ }
+        catch { /* leftovers in the cache dir are harmless */ }
     }
     const bin = managedBin();
     if (!fs.existsSync(bin))
-        throw new ZkError('解包后没找到 zk 可执行文件', bin);
+        throw new ZkError('zk executable not found after unpacking', bin);
     try {
         fs.chmodSync(bin, 0o755);
     }
-    catch { /* Windows 不需要 */ }
+    catch { /* not needed on Windows */ }
     const actual = await versionOf(bin);
     if (!actual)
-        throw new ZkError('装好的 zk 跑不起来', bin);
-    // 镜像不给校验和（上游 release 也没有 checksums.txt），至少把「实际从哪下的」交回去
+        throw new ZkError('Installed zk failed to run', bin);
+    // Mirrors do not provide checksums (upstream releases have no checksums.txt either); at least report where it came from
     return { path: bin, version: actual, asset: target.asset, url: target.url, mirror };
 }

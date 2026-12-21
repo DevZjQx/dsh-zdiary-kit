@@ -18,7 +18,7 @@ import { disposeRegistrations, registerSkillSurface } from './skill-surface.js';
 import { defaultNotebook, expandHome, processWorkspace, resolveInWorkspace } from '../../config/paths.js';
 import { S, validateArgs } from '../../lib/tool.js';
 import { NOTE_KINDS, NOTE_TYPE_VALUES, ensureNotebook, newNoteDir } from '../../lib/notebook.js';
-import { searchNotesDetailed, createNote, appendToNote, ensureDailyNote, appendDaily, linkNotes, taglessCjkWarning, notebookStats, supersedeNote, renameNote, hasNotebook, isUnderDir, localDate as dateOnly, parseErrorWarnings, runAlias, hasCjk, walkFrom, scanNotes, ZkError, } from '../../lib/zk.js';
+import { searchNotesDetailed, createNote, appendToNote, ensureDailyNote, appendDaily, linkNotes, taglessCjkWarning, notebookStats, supersedeNote, renameNote, hasNotebook, isUnderDir, localDate as dateOnly, runAlias, hasCjk, walkFrom, scanNotes, ZkError, } from '../../lib/zk.js';
 import { configuredAliases, readAliases } from '../../lib/alias.js';
 import { buildMemoryPayload, memoryCapacity, META_FILES } from '../../lib/memory.js';
 import { assembleRecall } from '../../lib/recall.js';
@@ -30,7 +30,11 @@ import { wikiIndex } from '../../lib/wikilink.js';
 import { writeMemory } from '../../lib/memory-write.js';
 import { META_NAMES } from '../../lib/meta.js';
 import { formatLintExtras, formatMemoryLinks, formatOneWay, lintNotebook } from '../../lib/lint.js';
-import { dreamNotebook, STALE_DAYS } from '../../lib/dream.js';
+import { dreamNotebook, STALE_DAYS, verifyMemoryClaim } from '../../lib/dream.js';
+import { VERDICTS, isVerificationVerdict, memoryClaimId } from '../../lib/memory-verification.js';
+import { splitMemoryEntries } from '../../lib/memory-format.js';
+import { fileStamp } from '../../lib/file-stamp.js';
+import { correctMemoryClaim } from '../../lib/memory-correction.js';
 import { memoryReport } from '../../lib/memory-report.js';
 const text = (value) => [{ type: 'text', text: value }];
 /** 错误 → 一行可读文案：ZkError 的 hint 是「照着做」的建议，别丢 */
@@ -87,6 +91,8 @@ const MEMORY_REPORT_SOURCE = objSchema({
 }, ['target', 'status']);
 /** zk_memory_report 的单条条目：band / lastRecall 等只在观测开启且有记录时出现（不进 required） */
 const MEMORY_REPORT_ENTRY = objSchema({
+    claimId: { type: 'string' },
+    verdict: { type: 'string', enum: VERDICTS },
     entry: { type: 'string' },
     date: { type: 'string' },
     ageDays: { type: 'number' },
@@ -96,7 +102,7 @@ const MEMORY_REPORT_ENTRY = objSchema({
     recallKinds: { type: 'number' },
     sources: { type: 'array', items: MEMORY_REPORT_SOURCE },
     band: { type: 'string', enum: ['hot', 'warm', 'cold', 'never'] },
-}, ['entry', 'date', 'ageDays', 'words', 'sources']);
+}, ['claimId', 'verdict', 'entry', 'date', 'ageDays', 'words', 'sources']);
 const LINT_BUCKET = objSchema({ total: { type: 'number' }, items: { type: 'array', items: LINT_ENTRY } }, ['total', 'items']);
 const LINT_ONE_WAY_ITEM = objSchema({
     title: { type: 'string' },
@@ -186,6 +192,8 @@ const LINT_MEMORY = objSchema({
             link: { type: 'string' },
             reason: { type: 'string', enum: ['missing', 'superseded'] },
             path: { type: 'string' },
+            line: { type: 'number' },
+            replacementPath: { type: 'string' },
         }, ['source', 'entry', 'link', 'reason', 'path']),
     },
 }, ['files', 'links', 'total', 'unlinked', 'undated', 'outOfOrder', 'newestAt', 'oldestTies', 'oldestDate', 'retired', 'retiredBroken', 'stale', 'items']);
@@ -1502,6 +1510,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                     overheadWords: { type: 'number' },
                     // 写 MEMORY 前的容量（纯增量字段，旧客户端只是多看到几列）
                     retiredEntries: { type: 'number' },
+                    blockedEntries: { type: 'number' },
                     headroom: { type: 'number' },
                     extraWords: { type: 'number' },
                     wouldTruncate: { type: 'boolean' },
@@ -1567,6 +1576,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                             words: { type: 'number' },
                             originalWords: { type: 'number' },
                             retiredWords: { type: 'number' },
+                            blockedWords: { type: 'number' },
                         }, ['name', 'present', 'words', 'originalWords', 'retiredWords']),
                     },
                 }, ['text', 'words', 'budget', 'ratio', 'truncatedWords', 'retiredWords', 'tocWords', 'totalWords', 'overheadWords',
@@ -1630,29 +1640,39 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
             description: '往 MEMORY.md / USER.md 末尾追加一条结论。默认 dry_run: true，只预演、不动盘；确认后传 dry_run: false 才真写。' +
                 '调用方给完整条目正文，插件只做机械门：必须是一条带 YYYY-MM-DD 与 [[来源]] 的顶层列表项、来源要解析到活笔记、新增不能让注入载荷超预算。' +
                 'action: retire 追加退役标记，不做容量门；语义判断全归调用方。' +
-                '想改已有条目仍用原生 edit；本工具只往末尾追加。',
+                'verify 记录用户裁决，correct 按 claim_id 纠错（保留旧条目）；两者仅 MEMORY，仍须确认后执行。',
             parameters: {
                 type: 'object',
                 properties: {
                     target: S.enum('写哪份：MEMORY 或 USER（根目录 MEMORY.md / USER.md）', ['MEMORY', 'USER']),
-                    action: S.enum('add（默认）= 追加一条现行结论；retire = 追加一条退役标记', ['add', 'retire']),
+                    action: S.enum('add 默认追加；retire 追加退役标记；verify 保存复核；correct 替换并退役旧条目', ['add', 'retire', 'verify', 'correct']),
+                    claim_id: S.str('verify/correct 必填，来自 zk_memory_report 或 zk_dream'),
+                    verdict: S.enum('verify 用户裁决', VERDICTS),
                     entry: S.str('完整条目正文，与 AGENTS.md 模板同口径，例：' +
                         '`- 结论（2026-11-12）[[notes/sources/来源笔记.md]]`；' +
                         '[[来源]] 用笔记本根相对路径（标题式在索引没扫全时会被拒）；插件不改一个字'),
                     dry_run: dryRunParam(),
                     expect_stamp: S.str('可选：预演返回的 stamp，带回来挡并发改动'),
                 },
-                required: ['entry'],
+                required: [],
                 additionalProperties: false,
             },
             output: {
                 schema: objSchema({
                     notebook: { type: 'string' },
+                    claimId: { type: 'string' },
+                    evidenceStatus: { type: 'string' },
+                    affectedNotes: { type: 'array', items: { type: 'string' } },
+                    affectedRules: { type: 'array', items: { type: 'string' } },
+                    impactComplete: { type: 'boolean' },
+                    recallChecked: { type: 'boolean' },
+                    replacementRecalled: { type: 'boolean' },
+                    staleClaimPresent: { type: 'boolean' },
                     accepted: { type: 'boolean' },
                     rejection: { type: 'string' },
                     detail: { type: 'string' },
                     target: { type: 'string' },
-                    action: { type: 'string', enum: ['add', 'retire'] },
+                    action: { type: 'string', enum: ['add', 'retire', 'verify', 'correct'] },
                     dryRun: { type: 'boolean' },
                     performed: { type: 'boolean' },
                     source: { type: 'string' },
@@ -1677,12 +1697,38 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                     afterWords: { type: 'number' },
                     diff: { type: 'string' },
                     indexComplete: { type: 'boolean' },
-                }, ['notebook', 'accepted', 'rejection', 'detail', 'target', 'action', 'dryRun', 'performed',
-                    'source', 'sourceTarget', 'stamp', 'words', 'budget', 'headroom', 'extraWords', 'wouldTruncate',
-                    'needToFree', 'dropCandidates', 'beforeWords', 'afterWords', 'diff', 'indexComplete']),
+                }, ['notebook', 'accepted', 'rejection', 'detail', 'target', 'action', 'dryRun', 'performed', 'stamp']),
             },
             async run(args, env) {
                 const cfg = configFor(env.workspace, env.sessionId);
+                if (args.action === 'verify' || args.action === 'correct') {
+                    if (args.target && args.target !== 'MEMORY')
+                        throw new Error('复核与纠错仅支持 MEMORY');
+                    const claimId = String(args.claim_id ?? '');
+                    if (!/^[a-f0-9]{64}$/.test(claimId))
+                        throw new Error('需要完整 claim_id');
+                    const dryRun = args.dry_run !== false;
+                    const file = path.join(cfg.notebook, 'MEMORY.md');
+                    const stamp = fileStamp(file);
+                    if (args.expect_stamp && args.expect_stamp !== stamp)
+                        throw new Error('MEMORY 已变化，请重新预演');
+                    const common = { notebook: cfg.notebook, target: 'MEMORY.md', action: args.action, claimId, stamp, dryRun, accepted: true, rejection: '', performed: false };
+                    if (args.action === 'verify') {
+                        if (!isVerificationVerdict(args.verdict))
+                            throw new Error('需要 verdict');
+                        const claim = splitMemoryEntries(fs.readFileSync(file, 'utf8')).find((entry) => memoryClaimId(entry) === claimId);
+                        if (!claim)
+                            throw new Error('结论已变化，请重新运行 zk_dream');
+                        if (dryRun)
+                            return { ...common, detail: `预演：将记录 ${args.verdict} 裁决`, diff: claim };
+                        const record = await verifyMemoryClaim(cfg, claimId, args.verdict, env.signal);
+                        return { ...common, performed: true, detail: `已记录 ${record.verdict} 裁决`, evidenceStatus: record.evidenceStatus };
+                    }
+                    const r = await correctMemoryClaim(cfg, { claimId, replacement: String(args.entry ?? ''), confirm: !dryRun, expectStamp: stamp });
+                    return { ...common, stamp: r.stamp, performed: r.memoryChanged, detail: dryRun ? '预演：替换结论并保留旧条目；影响范围仅直接链接与完全匹配的规则' : '纠错已执行，旧条目保留为历史',
+                        diff: r.replacement, affectedNotes: r.affectedNotes, affectedRules: r.affectedRules, impactComplete: r.impact.complete,
+                        recallChecked: r.recall.checked, replacementRecalled: r.recall.foundReplacement, staleClaimPresent: r.recall.staleClaimPresent };
+                }
                 // 不 ensureNotebook：预演不该顺手建库。索引只为核实 [[来源]]，扫不全就只放路径式来源过。
                 let index = { byTitle: new Map(), byId: new Map() };
                 let indexComplete = false;
@@ -1707,6 +1753,8 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
             },
             render(_args, value) {
                 const v = value;
+                if (String(v.action) === 'verify' || String(v.action) === 'correct')
+                    return text(JSON.stringify(value, null, 2));
                 const lines = [];
                 if (!v.accepted) {
                     lines.push(`已拒绝（${v.rejection}）：${v.detail}`);
@@ -1793,7 +1841,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                     lines.push(v.counts.total ? '没有符合筛选条件的条目。' : '没有活条目可报告（MEMORY.md 缺失、为空或全是退役行）。');
                 }
                 for (const e of v.entries) {
-                    const bits = [];
+                    const bits = [`${e.verdict} · ${e.claimId}`];
                     bits.push(e.date ? `${e.date}（${e.ageDays} 天）` : '无日期');
                     bits.push(`${e.words} 词`);
                     if (e.lastRecall)
@@ -1962,6 +2010,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                                 words: { type: 'number' },
                                 originalWords: { type: 'number' },
                                 retiredWords: { type: 'number' },
+                                blockedWords: { type: 'number' },
                             }, ['name', 'present', 'words', 'originalWords', 'retiredWords']),
                         },
                     }, ['words', 'personaWords', 'totalWords', 'budget', 'headroom', 'undated', 'unlinked', 'retired', 'files']),
@@ -2016,12 +2065,19 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                     evidence: objSchema({
                         total: { type: 'number' },
                         unverified: { type: 'number' },
+                        verificationError: { type: 'string' },
                         entries: {
                             type: 'array',
                             items: objSchema({
                                 entry: { type: 'string' },
                                 date: { type: 'string' },
                                 unverified: { type: 'boolean' },
+                                claimId: { type: 'string' },
+                                line: { type: 'number' },
+                                verdict: { type: 'string', enum: VERDICTS },
+                                superseded: { type: 'boolean' },
+                                evidenceStatus: { type: 'string' },
+                                citations: { type: 'array', items: objSchema({ target: { type: 'string' }, anchor: { type: 'string' }, from: { type: 'string' }, reason: { type: 'string' }, status: { type: 'string' } }, ['target', 'status']) },
                                 sources: {
                                     type: 'array',
                                     items: objSchema({
@@ -2032,7 +2088,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                                         links: { type: 'array', items: { type: 'string' } },
                                     }, ['path', 'hop', 'quotes', 'urls', 'links']),
                                 },
-                            }, ['entry', 'date', 'unverified', 'sources']),
+                            }, ['entry', 'date', 'unverified', 'sources', 'claimId', 'line', 'verdict', 'superseded', 'evidenceStatus', 'citations']),
                         },
                     }, ['total', 'unverified', 'entries']),
                     /** 15.2：仅在召回信号生效时出现；固定比例、与分数无关的窗口外抽样 */
@@ -2046,6 +2102,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                 // 出参按角色收窄：完整候选字段只在 newNotes 里给一遍（同一份 shape 复制四遍 = 每步多背 ~1.7k 字符）
                 return {
                     ...r,
+                    ...(r.evidence ? { evidence: { ...r.evidence, entries: r.evidence.entries.map(({ locations: _locations, issues: _issues, lastVerification: _last, ...entry }) => entry) } } : {}),
                     alreadyPromoted: r.alreadyPromoted.map((n) => ({ title: n.title, path: n.path, promotedBy: n.promotedBy })),
                     backlog: r.backlog.map((n) => ({ title: n.title, path: n.path, cited: n.cited })),
                     ...(r.auditSamples ? { auditSamples: r.auditSamples.map((n) => ({ title: n.title, path: n.path })) } : {}),
@@ -2083,7 +2140,7 @@ function buildToolGroups(workspaceOf = () => processWorkspace()) {
                     const e = v.evidence;
                     lines.push('依据回对：' + e.total + ' 条现行结论 · ' + e.unverified + ' 条没有可回对原话（缺口，写 DREAMS.md 时裁决）');
                     for (const x of e.entries.slice(0, 10)) {
-                        lines.push('  · ' + x.entry + (x.unverified ? '  ⚠ 无原话可回对' : ''));
+                        lines.push('  · ' + x.entry + ` [${x.verdict}/${x.evidenceStatus}] ${x.claimId}` + (x.unverified ? '  ⚠ 无原话可回对' : ''));
                         for (const s of x.sources.slice(0, 3)) {
                             const bits = [];
                             if (s.urls.length)

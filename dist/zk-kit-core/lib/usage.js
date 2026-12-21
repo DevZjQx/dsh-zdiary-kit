@@ -1,19 +1,20 @@
 /**
- * 本地聚合计数（**不是** usage 日志）：只数「哪个工具被调了几次」，不记查询词、不记路径、不上报。
+ * Local aggregate counters (**not** a usage log): only count how often each tool is called; no query terms,
+ * no paths, no reporting.
  *
- * 为什么需要：到 3.9.0 为止，入口 / 一跳的验收全是机械口径
- * （子进程数、传输字节、schema、与 `graph` 对账），没有一条问「这条路有没有被真的用上」。
- * 于是「补入口 + 遍历」只能靠论证说它对。这里给出唯一可观测的代理：
- * `zk_stats` 里的 `usage`，发布后过一段时间看 `walk` / `entryPoints` / `counterEntries` 有没有涨。
+ * Why needed: through 3.9.0, acceptance for entry points / one-hop traversal was purely mechanical
+ * (child process count, transferred bytes, schema, reconciliation with `graph`); none asked whether the path
+ * was actually used. So "add entry points + traversal" could only be argued correct. This provides the one
+ * observable proxy: `usage` in `zk_stats` — after release, watch whether `walk` / `entryPoints` / `counterEntries` grow.
  *
- * 口径：
- *   · 只加不减，`since` 是第一次计数的时间；没有文件就是全 0。
- *   · 写入失败一律吞掉 —— 计数不能把工具调用弄失败，也不能让工具输出看起来成功/失败。
- *   · 原子写（tmp + rename），并发调用最多丢一两次计数（计数器，不是账本）。
+ * Rules:
+ *   · Monotonic (never decremented); `since` is the first count timestamp; no file means all zeros.
+ *   · Write failures are swallowed — counters must not make tool calls fail or make tool output look succeeded/failed.
+ *   · Atomic writes (tmp + rename); concurrent calls can lose at most an increment or two (counters, not a ledger).
  */
 import fs from 'node:fs';
 import path from 'node:path';
-/** 落在 `.zk/` 里：与 `dsh-index-state.json` 同级，不进 zk 索引 */
+/** Stored in `.zk/`: alongside `dsh-index-state.json`, excluded from the zk index */
 export const USAGE_FILE = path.join('.zk', 'dsh-usage.json');
 export function readUsage(cfg) {
     const file = path.join(cfg.notebook, USAGE_FILE);
@@ -34,8 +35,8 @@ export function readUsage(cfg) {
     }
 }
 /**
- * 给若干键各 +1。`keys` 为空直接返回（不白读文件）。
- * 失败静默：笔记本只读 / 磁盘满 / 有人同时在写 —— 都不该影响这次工具调用。
+ * Increment each key by 1. Returns immediately if `keys` is empty (avoids a pointless read).
+ * Failures are silent: read-only notebook / full disk / concurrent writer — none should affect the tool call.
  */
 export function bumpUsage(cfg, keys) {
     if (!keys.length || !cfg.notebook)
@@ -55,6 +56,6 @@ export function bumpUsage(cfg, keys) {
         try {
             fs.rmSync(tmp, { force: true });
         }
-        catch { /* 连清理都失败就只能算了 */ }
+        catch { /* if cleanup fails too, let it go */ }
     }
 }

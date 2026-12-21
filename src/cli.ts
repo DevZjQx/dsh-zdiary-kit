@@ -22,7 +22,9 @@ import type { LintResult } from './lib/lint.ts'
 import { assembleRecall } from './lib/recall.ts'
 import { entryPointLines, entryPointsOf } from './lib/entry-points.ts'
 import { archivedCounterparts, describeCounterEntries } from './lib/archive-probe.ts'
-import { dreamNotebook, STALE_DAYS } from './lib/dream.ts'
+import { dreamNotebook, STALE_DAYS, verifyMemoryClaim } from './lib/dream.ts'
+import { isVerificationVerdict, readMemoryVerifications } from './lib/memory-verification.ts'
+import { correctMemoryClaim } from './lib/memory-correction.ts'
 import type { DreamResult } from './lib/dream.ts'
 import { tidyTags } from './lib/tidy.ts'
 import type { TidyTagsResult } from './lib/tidy.ts'
@@ -47,7 +49,10 @@ const HELP = `zk-kit —— dsh-zdiary-kit 的命令行
   zk-kit link <来源路径> <目标路径或标题>
   zk-kit lint [--stale-days 90] [--links-only] [--include-provenance] [--max 50]
                                       体检：断链 / 孤儿 / 无标签 / 单向链接 / 陈旧 / 重名（只读）
-  zk-kit dream [--days N]             晋升材料：窗口新增 / daily 未完成 / 被引最多（只读；不传 days 就按 DREAMS.md 的上次做梦算窗口）
+  zk-kit dream [--days N]             晋升材料与记忆依据（只读）
+  zk-kit verify <claim-id> --verdict pending|supported|contradicted|insufficient
+  zk-kit verify --history            读取复核历史
+  zk-kit correct <claim-id> --replacement '- 新结论 (YYYY-MM-DD) [[notes/source]]' [--confirm]
   zk-kit tidy [--fix]                 收掉正文里与 frontmatter 重复的标签段（默认预演；--fix 才落盘，幂等）
   zk-kit query [-- <zk list 参数>]     透传 zk list（--notebook-dir / --format / -x 会被替换掉）
   zk-kit index                        重建索引
@@ -248,7 +253,7 @@ function dreamReport(r: DreamResult): string {
     const e = r.evidence
     lines.push(`依据回对：${e.total} 条现行结论 · ${e.unverified} 条没有可回对原话（缺口，写 DREAMS.md 时裁决）`)
     for (const x of e.entries.slice(0, 10)) {
-      lines.push(`  · ${x.entry}${x.unverified ? '  ⚠ 无原话可回对' : ''}`)
+      lines.push(`  · ${x.entry} [${x.verdict}/${x.evidenceStatus}] ${x.claimId}${x.unverified ? '  ⚠ 无原话可回对' : ''}`)
       for (const s of x.sources.slice(0, 3)) {
         const bits: string[] = []
         if (s.urls.length) bits.push('原文 ' + s.urls.join('、'))
@@ -718,6 +723,23 @@ async function main(): Promise<void> {
       const days = Number(str(flags.days))
       const r = await dreamNotebook(cfg, Number.isFinite(days) && days > 0 ? { days } : {})
       print(json ? r : dreamReport(r), json)
+      return
+    }
+
+    case 'verify': {
+      if (flags.history === true) {
+        print(readMemoryVerifications(cfg), json)
+        return
+      }
+      const verdict = str(flags.verdict)
+      if (!pos[0] || !isVerificationVerdict(verdict)) throw new ZkError('用法：zk-kit verify <claim-id> --verdict pending|supported|contradicted|insufficient')
+      print(await verifyMemoryClaim(cfg, pos[0], verdict), json)
+      return
+    }
+
+    case 'correct': {
+      if (!pos[0] || !str(flags.replacement)) throw new ZkError('用法：zk-kit correct <claim-id> --replacement <条目> [--confirm]')
+      print(await correctMemoryClaim(cfg, { claimId: pos[0], replacement: str(flags.replacement), confirm: flags.confirm === true, expectStamp: str(flags['expect-stamp']) || undefined }), json)
       return
     }
 

@@ -1,16 +1,16 @@
 /**
- * `zk-kit tidy`：收掉旧笔记正文里与 frontmatter `tags` 重复的标签段。
+ * `zk-kit tidy`: remove tag-only paragraphs in old notes that duplicate frontmatter `tags`.
  *
- * 为什么要有这一步：写路径从 v3.x 起只写 frontmatter（`placeTags`），新笔记不再产生第二份；
- * 但**已存在的笔记**没有修复入口 —— 只清一本库治不了别的库。lint 负责让债可见，
- * 这里负责把它收掉，两边共用 `body-tags.ts` 的同一份判据。
+ * Why needed: since v3.x the write path only writes frontmatter (`placeTags`), so new notes no longer create
+ * a second copy; but **existing notes** had no repair path — cleaning one notebook does not fix others.
+ * Lint makes the debt visible; this pays it off, both sharing the same criterion in `body-tags.ts`.
  *
- * 三条边界，都是为了「不改结论、不丢标签」：
- *   · 只删**整段只有 hashtag** 的段落；句子里的 `#tag` 不是目标；
- *   · 只删 frontmatter 已覆盖的（子集判据）—— 正文有、frontmatter 没有的标签是漂移，
- *     删了会丢标签、并集会复活旧词，交人裁；
- *   · 没有 `tags` 格（flat / 自定义模板）的笔记一个字不碰：正文标签是 zk 唯一的索引来源。
- * 默认预演，`--fix` 才落盘；跳过 raw / archive / journal 与根目录 meta。
+ * Three boundaries, all to "never change conclusions, never lose tags":
+ *   · Delete only paragraphs containing **nothing but hashtags**; `#tag` inside sentences is not a target;
+ *   · Delete only tags already covered by frontmatter (subset rule) — tags in body but not frontmatter are drift;
+ *     deleting loses tags and unioning revives old ones, so leave it to humans;
+ *   · Never touch notes without a `tags` field (flat / custom templates): body tags are zk's only index source.
+ * Dry run by default, `--fix` writes; skips raw / archive / journal and root meta files.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,13 +19,13 @@ import { isMetaPath } from './meta.js';
 import { parseFrontmatter } from './frontmatter.js';
 import { stripTagParagraphs, tagCleanup } from './body-tags.js';
 import { isUnderDir } from './zk.js';
-/** 与巡检同一个读盘上限：命令不该把一个大文件拉进内存 */
+/** Same read cap as lint: the command should not pull a huge file into memory */
 const TIDY_MAX_BYTES = 1024 * 1024;
 /**
- * 扫全库并按判据收标签段。幂等：清过的笔记下一次不再出现。
+ * Scan the library and clean tag paragraphs by the criterion. Idempotent: cleaned notes never reappear.
  *
- * 扫的是 zk 索引里的活笔记（`scanNotes` 已排除 raw / archive / meta），再按 dailyDir 跳过日记：
- * 日记模板没有 `tags` 格，正文 hashtag 在日记里是自由写法，不是要收的债。
+ * Scans live notes in the zk index (`scanNotes` already excludes raw / archive / meta), then skips journals by
+ * dailyDir: journal templates have no `tags` field, and body hashtags are free-form there, not debt to clean.
  */
 export async function tidyTags(cfg, opts = {}, signal) {
     const dryRun = opts.dryRun !== false;
@@ -58,7 +58,7 @@ export async function tidyTags(cfg, opts = {}, signal) {
         if (!cleanup)
             continue;
         if (!cleanup.removable) {
-            // 漂移只报：删段会丢标签，并集会把旧词复活 —— 两个动作都需要人裁
+            // Report drift only: deleting loses tags, unioning revives old words — both need a human decision
             drift.push({ path: note.path, title: note.title, tags: cleanup.drift });
             continue;
         }
@@ -72,7 +72,7 @@ export async function tidyTags(cfg, opts = {}, signal) {
         if (dryRun)
             continue;
         const next = stripTagParagraphs(content, cleanup.paragraphs);
-        // 兜底：删完标签段必须还在 frontmatter 里；形状一变就放弃这一篇，别写坏文件
+        // Safety check: tags must still be in frontmatter after removal; skip the note if shape changed, never corrupt it
         if (next === content || !('tags' in parseFrontmatter(next).fields))
             continue;
         try {
@@ -81,7 +81,7 @@ export async function tidyTags(cfg, opts = {}, signal) {
             changed += 1;
         }
         catch {
-            // 单篇写失败不该让整次清理看起来失败：计划里已经列出它，下一轮还会进来
+            // One write failure should not make the whole cleanup look failed: it was listed and will be retried next run
             skipped += 1;
         }
     }

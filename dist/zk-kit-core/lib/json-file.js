@@ -1,4 +1,4 @@
-/** 小工具：读 JSON（坏文件不炸宿主）、原子写 JSON。 */
+/** Small helpers: read JSON (malformed files never crash the host) and write JSON atomically. */
 import fs from 'node:fs';
 import path from 'node:path';
 export function readJson(file, fallback) {
@@ -10,7 +10,7 @@ export function readJson(file, fallback) {
         return fallback;
     }
 }
-/** 写临时文件再 rename：中途崩了也不会留下半个 JSON */
+/** Write a temp file then rename: a crash midway never leaves half a JSON file */
 export function writeJson(file, value, mode) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;

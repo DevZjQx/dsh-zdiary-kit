@@ -1136,7 +1136,7 @@ describe('notebook bootstrap', () => {
 describe('配置收敛（group）', () => {
   test('解析 group：双 / 单引号 / 裸键、缺 paths、重复、注释归属', () => {
     const text = [
-      '# dsh-zdiary-kit：日记笔记组',
+      '# dsh-zdiary-kit: journal group',
       '[group."daily"]',
       'paths = ["journal"]',
       '',
@@ -1230,7 +1230,7 @@ describe('配置收敛（group）', () => {
     const before = fs.readFileSync(path.join(dir, '.zk', 'config.toml'), 'utf8')
     const result = await notebookLib.ensureNotebook(renamed)
     expect(result.groupsAdded).toEqual([])
-    expect(result.groupWarnings.some((w) => w.includes('占用'))).toBe(true)
+    expect(result.groupWarnings.some((w) => w.includes('occupied'))).toBe(true)
     expect(fs.readFileSync(path.join(dir, '.zk', 'config.toml'), 'utf8')).toBe(before)
 
     const fixed = notebookLib.fixGroupConfig(renamed)
@@ -1329,7 +1329,7 @@ describe('配置收敛（group）', () => {
     const st = notebookLib.structureStatus(same)
     expect(st.groupsOk).toBe(false)
     expect(st.expectedOverlaps).toContainEqual({ a: 'daily', b: 'concept', path: 'notes/concepts' })
-    expect(st.groupWarnings.some((w) => w.includes('都用 notes/concepts'))).toBe(true)
+    expect(st.groupWarnings.some((w) => w.includes('both use notes/concepts'))).toBe(true)
     expect(notebookLib.groupOverlapNotes(st)[0].level).toBe('config')
 
     // 写下去就是两个 group 用同一条路径：整轮不改，连备份都不留
@@ -1337,7 +1337,7 @@ describe('配置收敛（group）', () => {
     const fixed = notebookLib.fixGroupConfig(same)
     expect(fixed.changed).toBe(false)
     expect(fixed.backup).toBeNull()
-    expect(fixed.updates.some((u) => u.action === 'skip' && (u.reason ?? '').includes('同一条路径'))).toBe(true)
+    expect(fixed.updates.some((u) => u.action === 'skip' && (u.reason ?? '').includes('same path'))).toBe(true)
     expect(fs.readFileSync(path.join(dir, '.zk', 'config.toml'), 'utf8')).toBe(before)
   })
 
@@ -1353,7 +1353,7 @@ describe('配置收敛（group）', () => {
     expect(st.actualOverlaps).toContainEqual({ a: 'daily', b: 'concept', path: 'journal' })
     expect(notebookLib.groupOverlapNotes(st)).toContainEqual({
       level: 'file',
-      text: 'group "daily" 与 "concept" 的 paths 都是 journal —— 手动检查 .zk/config.toml',
+      text: 'group "daily" and "concept" both have paths journal — inspect .zk/config.toml manually',
     })
 
     expect(notebookLib.fixGroupConfig(base).changed).toBe(true)
@@ -1426,7 +1426,7 @@ describe('配置收敛（group）', () => {
     const file = path.join(dir, '.zk', 'config.toml')
     // 用户自己写的组：没写 paths —— zk 把它当成 paths = ["journal"]（组名 = 目录）
     const text = fs.readFileSync(file, 'utf8')
-      .replace(/# dsh-zdiary-kit：日记笔记组[\s\S]*?template = "daily\.md"\n/, '')
+      .replace(/# dsh-zdiary-kit: journal group[\s\S]*?template = "daily\.md"\n/, '')
     fs.writeFileSync(file, text + '\n# 用户自己的\n[group."journal"]\n')
 
     const st = notebookLib.structureStatus(base)
@@ -1434,7 +1434,7 @@ describe('配置收敛（group）', () => {
     expect(st.groups[0].conflict).toBe('journal')
     const res = await notebookLib.ensureNotebook(base)
     expect(res.groupsAdded).toEqual([])
-    expect(res.groupWarnings.some((w) => w.includes('已被 group "journal" 占用'))).toBe(true)
+    expect(res.groupWarnings.some((w) => w.includes('occupied by group "journal"'))).toBe(true)
     expect(fs.readFileSync(file, 'utf8')).not.toContain('[group."daily"]')
     await zk.indexNotebook(base)
   })
@@ -1588,20 +1588,25 @@ describe('记忆生命周期', () => {
   })
 })
 
-describe('注入载荷不再携带过期来源计数（0650cee 回退）', () => {
-  test('来源已废弃的活条目只留在 lint / dream，注入文本无 staleSources、无过期 notice', () => {
+describe('注入层拦截已废弃来源', () => {
+  test('来源变更使缓存失效，旧结论不进入注入、入口与淘汰预告，原文不变', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zdiary-stale-'))
     fs.mkdirSync(path.join(dir, 'notes'), { recursive: true })
-    fs.writeFileSync(path.join(dir, 'notes', 'former.md'), '---\ntitle: 旧来源\nstatus: superseded\n---\n\n旧正文\n')
+    const source = path.join(dir, 'notes', 'former.md')
+    fs.writeFileSync(source, '---\ntitle: 旧来源\nstatus: active\n---\n\n旧正文\n')
     const body = '# 记忆\n\n- 2026-01-01 结论甲 [[notes/former]]\n'
     fs.writeFileSync(path.join(dir, 'MEMORY.md'), body)
     try {
-      const p = memory.buildMemoryPayload(store.normalizeConfig({ notebook: dir }))
-      expect(p.text).toBe(
-        '<system-reminder>\n以下内容由 zdiary 从知识库根目录读出，是长期约定与记忆；工作约定放在 AGENTS.md，不要写进 MEMORY.md。\n\n## MEMORY.md\n\n# 记忆\n\n- 2026-01-01 结论甲 [[notes/former]]\n</system-reminder>',
-      )
-      expect(p.text).not.toContain('来源已废弃')
-      expect('staleSources' in p).toBe(false)
+      const cfg = store.normalizeConfig({ notebook: dir })
+      expect(memory.buildMemoryPayload(cfg).text).toContain('结论甲')
+      fs.writeFileSync(source, '---\ntitle: 旧来源\nstatus: superseded\n---\n\n旧正文\n')
+      const p = memory.buildMemoryPayload(cfg)
+      expect(p.text).not.toContain('结论甲')
+      expect(p.blockedEntries).toBe(1)
+      expect(p.retiredEntries).toBe(0)
+      expect(memory.memoryCapacity(cfg).dropCandidates).toEqual([])
+      expect(entryPointsLib.liveMemoryEntries(cfg)).toEqual([])
+      expect(fs.readFileSync(path.join(dir, 'MEMORY.md'), 'utf8')).toBe(body)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -1682,7 +1687,7 @@ describe('structure: layered', () => {
       title: '给中文标题配短文件名',
       name: '另一个短名',
       dir: 'notes/concepts',
-    })).rejects.toThrow(/同目录下已有同名笔记/)
+    })).rejects.toThrow(/Same-title note already exists in this directory/)
     expect(fs.existsSync(path.join(layeredDir, 'notes/concepts/另一个短名.md'))).toBe(false)
   })
 })
@@ -1838,7 +1843,7 @@ describe('建完收尾：摘要', () => {
       content: '## Summary\n\n正文里的摘要',
     })
     expect(created.summaryApplied).toBe(false)
-    expect(created.summaryWarning).toContain('summary 没写进去')
+    expect(created.summaryWarning).toContain('summary not written')
     const raw = fs.readFileSync(created.absPath, 'utf8')
     // 参数不覆盖正文：正文那份 Summary 被并进模板槽（只剩一节），参数里的摘要没写进去
     expect(raw.match(/^## Summary$/gm)?.length).toBe(1)
@@ -1878,7 +1883,7 @@ describe('notes', () => {
 
   it('flat 模式同名标题也直接报错（不依赖随机文件名撞名）', async () => {
     const first = await zk.createNote(cfg, { title: 'flat 同名标题', content: '第一次的正文' })
-    await expect(zk.createNote(cfg, { title: 'flat 同名标题', content: '第二次的正文' })).rejects.toThrow(/同名笔记已存在/)
+    await expect(zk.createNote(cfg, { title: 'flat 同名标题', content: '第二次的正文' })).rejects.toThrow(/A note with this (?:name|title) already exists/)
     expect(fs.readFileSync(first.absPath, 'utf8')).toContain('第一次的正文')
     expect(fs.readFileSync(first.absPath, 'utf8')).not.toContain('第二次的正文')
   })
@@ -1895,9 +1900,9 @@ describe('notes', () => {
   it('name 撞名 / 非法字符：建之前就报错，目录里不多出文件', async () => {
     const dirAbs = path.dirname((await zk.createNote(cfg, { title: '占位标题', name: '占位文件' })).absPath)
     const before = fs.readdirSync(dirAbs).length
-    await expect(zk.createNote(cfg, { title: '另一个标题', name: '占位文件' })).rejects.toThrow(/同名笔记已存在/)
-    await expect(zk.createNote(cfg, { title: '越界标题', name: 'notes/越界' })).rejects.toThrow(/不能用的字符/)
-    await expect(zk.createNote(cfg, { title: '空名标题', name: '  ' })).rejects.toThrow(/不能为空/)
+    await expect(zk.createNote(cfg, { title: '另一个标题', name: '占位文件' })).rejects.toThrow(/A note with this (?:name|title) already exists/)
+    await expect(zk.createNote(cfg, { title: '越界标题', name: 'notes/越界' })).rejects.toThrow(/invalid characters/)
+    await expect(zk.createNote(cfg, { title: '空名标题', name: '  ' })).rejects.toThrow(/cannot be empty/)
     expect(fs.readdirSync(dirAbs).length).toBe(before)
   })
 
@@ -1957,7 +1962,7 @@ describe('notes', () => {
     // 库里有标题相近的笔记：旧实现的 findNote 会退回全文检索，把它当成目标链上
     await zk.createNote(cfg, { title: '1017提升空间', content: '空间正文' })
     await expect(zk.linkNotes(cfg, a.path, 'notes/concepts/转发等于转嫁理解成本'))
-      .rejects.toThrow(/找不到要链接的笔记/)
+      .rejects.toThrow(/Note to link not found/)
     expect(fs.readFileSync(a.absPath, 'utf8')).not.toContain('[[')
 
     // 双链写的是不带后缀的 stem：路径补 .md 后能精确命中磁盘
@@ -1966,7 +1971,7 @@ describe('notes', () => {
     expect(linked.link).toBe('[[' + b.path.replace(/\.md$/, '') + ']]')
 
     // 标题只认归一化后精确相等：多一个字就是「找不到」，不当模糊匹配
-    await expect(zk.linkNotes(cfg, a.path, '错链精确目标的')).rejects.toThrow(/找不到要链接的笔记/)
+    await expect(zk.linkNotes(cfg, a.path, '错链精确目标的')).rejects.toThrow(/Note to link not found/)
     // findNote 同一口径：路径形态不存在就是 null，不退化成关键词检索
     expect(await zk.findNote(cfg, 'notes/concepts/转发等于转嫁理解成本')).toBeNull()
   })
@@ -1982,7 +1987,7 @@ describe('notes', () => {
     expect(fs.readFileSync(first.absPath, 'utf8')).not.toContain('第二次')
 
     // 默认仍是抛错（不静默丢正文）
-    await expect(zk.createNote(cfg, { title: '撞名可跳过', content: '第三次' })).rejects.toThrow(/同名笔记已存在/)
+    await expect(zk.createNote(cfg, { title: '撞名可跳过', content: '第三次' })).rejects.toThrow(/A note with this (?:name|title) already exists/)
     // 正常新建 created: true
     expect(first.created).toBe(true)
   })
@@ -1995,12 +2000,12 @@ describe('notes', () => {
     const bad = await link.execute({ from: from.path, to: '不存在的目标' }, { signal: AbortSignal.timeout(20_000) }) as Record<string, unknown>
     expect(bad.ok).toBe(false)
     expect(bad.code).toBe('not-found')
-    expect(String(bad.message)).toContain('找不到要链接的笔记')
+    expect(String(bad.message)).toContain('Note to link not found')
     // 文件没被写脏
     expect(fs.readFileSync(from.absPath, 'utf8')).not.toContain('[[')
 
     await expect(link.execute({ from: from.path, to: '不存在的目标', strict: true }, { signal: AbortSignal.timeout(20_000) }))
-      .rejects.toThrow(/找不到要链接的笔记/)
+      .rejects.toThrow(/Note to link not found/)
 
     const self = await link.execute({ from: from.path, to: from.path }, { signal: AbortSignal.timeout(20_000) }) as Record<string, unknown>
     expect(self.ok).toBe(false)
@@ -2038,7 +2043,7 @@ describe('notes', () => {
   })
 
   it('拒绝笔记本外面的路径', async () => {
-    expect(() => zk.absPathOf(cfg, '../../etc/passwd')).toThrow(/不在笔记本里/)
+    expect(() => zk.absPathOf(cfg, '../../etc/passwd')).toThrow(/outside notebook/)
   })
 
   it('统计', async () => {
@@ -2091,7 +2096,7 @@ describe('结构化检索与废弃', () => {
   it('撞名：第二次明确报错，第一篇内容一字不改', async () => {
     await notebookLib.ensureNotebook(m2)
     const first = await note('命名冲突', 'notes/concepts', '第一次的正文')
-    await expect(note('命名冲突', 'notes/concepts', '第二次的正文')).rejects.toThrow(/同名笔记已存在/)
+    await expect(note('命名冲突', 'notes/concepts', '第二次的正文')).rejects.toThrow(/A note with this (?:name|title) already exists/)
     const text = fs.readFileSync(first.absPath, 'utf8')
     expect(text).toContain('第一次的正文')
     expect(text).not.toContain('第二次的正文')
@@ -2201,10 +2206,10 @@ describe('结构化检索与废弃', () => {
   it('supersede 拒绝：替代者不存在 / 自己也是废弃的 / 目标不存在', async () => {
     const a = await note('待废弃甲', 'notes/concepts', '甲')
     const b = await note('待废弃乙', 'notes/concepts', '乙')
-    await expect(zk.supersedeNote(m2, { path: a.path, by: '根本没有这篇' })).rejects.toThrow(/找不到替代笔记/)
-    await expect(zk.supersedeNote(m2, { path: 'notes/concepts/不存在.md' })).rejects.toThrow(/笔记不存在/)
+    await expect(zk.supersedeNote(m2, { path: a.path, by: '根本没有这篇' })).rejects.toThrow(/Replacement note not found/)
+    await expect(zk.supersedeNote(m2, { path: 'notes/concepts/不存在.md' })).rejects.toThrow(/Note not found/)
     await zk.supersedeNote(m2, { path: b.path, dryRun: false })
-    await expect(zk.supersedeNote(m2, { path: a.path, by: `archive/${b.path}` })).rejects.toThrow(/归档/)
+    await expect(zk.supersedeNote(m2, { path: a.path, by: `archive/${b.path}` })).rejects.toThrow(/archive/)
   })
 
   it('meta 文件不允许被 zk_supersede / zk_new / zk_link 触碰', async () => {
@@ -2306,27 +2311,27 @@ describe('改名不断链', () => {
     expect((await zk.searchNotes(m7, { paths: ['notes/patterns'], limit: 10 })).map((n) => n.path)).toContain(newRel)
 
     // 重放：原路径已经不存在
-    await expect(zk.renameNote(m7, { path: target.path, to: 'notes/patterns/再来一次.md' })).rejects.toThrow(/笔记不存在/)
+    await expect(zk.renameNote(m7, { path: target.path, to: 'notes/patterns/再来一次.md' })).rejects.toThrow(/Note not found/)
   })
 
   it('拒绝：目标占位 / 换成 meta / 日记 / raw / 归档 / 换格式', async () => {
     await notebookLib.ensureNotebook(m7)
     const a = await note('拒绝改名甲', 'notes/concepts', '甲')
     const b = await note('拒绝改名乙', 'notes/concepts', '乙')
-    await expect(zk.renameNote(m7, { path: a.path, to: b.path })).rejects.toThrow(/占用/)
+    await expect(zk.renameNote(m7, { path: a.path, to: b.path })).rejects.toThrow(/occupied/)
     await expect(zk.renameNote(m7, { path: a.path, to: 'MEMORY.md' })).rejects.toThrow(/meta/)
-    await expect(zk.renameNote(m7, { path: a.path, to: 'notes/concepts/换成.txt' })).rejects.toThrow(/格式/)
+    await expect(zk.renameNote(m7, { path: a.path, to: 'notes/concepts/换成.txt' })).rejects.toThrow(/format/)
 
     const daily = await zk.ensureDailyNote(m7)
-    await expect(zk.renameNote(m7, { path: daily.path, to: 'journal/改名日记.md' })).rejects.toThrow(/日记/)
+    await expect(zk.renameNote(m7, { path: daily.path, to: 'journal/改名日记.md' })).rejects.toThrow(/journal|daily/i)
 
     fs.mkdirSync(path.join(dir, 'raw'), { recursive: true })
     fs.writeFileSync(path.join(dir, 'raw', '素材.md'), '# 素材\n\n原文\n')
-    await expect(zk.renameNote(m7, { path: 'raw/素材.md', to: 'notes/素材.md' })).rejects.toThrow(/只读/)
+    await expect(zk.renameNote(m7, { path: 'raw/素材.md', to: 'notes/素材.md' })).rejects.toThrow(/read-only/)
 
     const archived = await note('归档里的旧结论', 'notes/concepts', '旧')
     await zk.supersedeNote(m7, { path: archived.path, dryRun: false })
-    await expect(zk.renameNote(m7, { path: `archive/${archived.path}`, to: 'notes/挪回来.md' })).rejects.toThrow(/归档/)
+    await expect(zk.renameNote(m7, { path: `archive/${archived.path}`, to: 'notes/挪回来.md' })).rejects.toThrow(/archive/)
     // meta 文件本身也不许改名
     await expect(zk.renameNote(m7, { path: 'MEMORY.md', to: 'MEMO.md' })).rejects.toThrow(/meta/)
   })
@@ -2567,7 +2572,7 @@ describe('巡检与做梦', () => {
     expect(dream.rejected.map((r) => r.path)).toContain(informal.path)
     expect(dream.rejected.find((r) => r.path === informal.path)?.reason).toMatch(/informal/)
     expect(dream.rejected.map((r) => r.path)).toContain(tagless.path)
-    expect(dream.rejected.find((r) => r.path === tagless.path)?.reason).toMatch(/无标签/)
+    expect(dream.rejected.find((r) => r.path === tagless.path)?.reason).toMatch(/no tags/)
     expect(dream.counts.window).toBeGreaterThan(0)
     expect(dream.truncated).toBe(false)
     expect(dream.topCited.length).toBeGreaterThan(0)
@@ -2705,7 +2710,7 @@ describe('记忆层体检', () => {
   const note = (title: string, dirName: string, body: string) =>
     zk.createNote(memCfg, { title, dir: dirName, content: body })
 
-  it('MEMORY 链接：旧路径搬进 archive 报 superseded，显式 archive 引用不算', async () => {
+  it('MEMORY 链接：活条目的旧路径和显式 archive 都报 superseded', async () => {
     await notebookLib.ensureNotebook(memCfg)
     const live = await note('活着的结论', 'notes/concepts', '活 #ok')
     const old = await note('已废弃的结论', 'notes/concepts', '旧 #old')
@@ -2728,14 +2733,14 @@ describe('记忆层体检', () => {
     const lint = await lintLib.lintNotebook(memCfg)
     expect(lint.memoryLinks.files).toBe(2)
     expect(lint.memoryLinks.links).toBe(6)
-    expect(lint.memoryLinks.total).toBe(3) // 旧路径漂移 + MEMORY 的不存在 + USER 的不存在
+    expect(lint.memoryLinks.total).toBe(4) // 活条目显式归档链接也失效
     expect(lint.memoryLinks.items.map((i) => i.link)).toContain(old.path)
     expect(lint.memoryLinks.items.map((i) => i.link)).toContain('notes/concepts/根本没有')
     expect(lint.memoryLinks.items.map((i) => i.link)).toContain('notes/concepts/也没有')
     expect(lint.memoryLinks.items.find((i) => i.link === old.path)?.reason).toBe('superseded')
     expect(lint.memoryLinks.items.find((i) => i.link === old.path)?.path).toBe(done.archivePath)
     expect(lint.memoryLinks.items.some((i) => i.link === live.path)).toBe(false)
-    expect(lint.memoryLinks.items.some((i) => i.link === done.archivePath)).toBe(false)
+    expect(lint.memoryLinks.items.some((i) => i.link === done.archivePath)).toBe(true)
     // 只数 MEMORY 里那条「没附来源」的列表项；USER 的偏好条目不计
     expect(lint.memoryLinks.unlinked).toBe(1)
   })
@@ -2915,16 +2920,16 @@ describe('tools', () => {
       await expect(newTool.execute(
         { title: '没有落点', body: '正文' },
         { signal: AbortSignal.timeout(30_000) },
-      )).rejects.toThrow(/要给 dir/)
+      )).rejects.toThrow(/requires dir/)
       // 显式给了 dir 也要在 group 里：agent 最容易顺手写 dir: 'notes'，放过去就又是无模板笔记
       await expect(newTool.execute(
         { title: '显式根目录', dir: 'notes', body: '正文' },
         { signal: AbortSignal.timeout(30_000) },
-      )).rejects.toThrow(/不在任何 group/)
+      )).rejects.toThrow(/not under any group/)
       await expect(newTool.execute(
         { title: '写错的目录', dir: 'notes/concept', type: 'concept', body: '正文' },
         { signal: AbortSignal.timeout(30_000) },
-      )).rejects.toThrow(/不在任何 group/)
+      )).rejects.toThrow(/not under any group/)
       // group 下的子目录照常放行（zk 按路径前缀归组）
       const nested = await newTool.execute(
         { title: '子目录落位', dir: 'notes/concepts/papers/', body: '正文' },
@@ -2964,7 +2969,7 @@ describe('tools', () => {
     // 笔记照建：链接失败只降级成告警
     expect(fs.existsSync(String(value.absPath))).toBe(true)
     expect(value.links).toEqual([])
-    expect((value.warnings as string[]).join('\n')).toContain('找不到要链接的笔记')
+    expect((value.warnings as string[]).join('\n')).toContain('Note to link not found')
     expect(fs.readFileSync(String(value.absPath), 'utf8')).not.toContain('[[')
   })
 
@@ -3106,7 +3111,7 @@ describe('tools', () => {
       { signal: AbortSignal.timeout(30_000) },
     ) as Record<string, unknown>
     expect(kept.summaryApplied).toBe(false)
-    expect(newTool.output.render({ summary: '参数摘要' }, kept)[0].text).toContain('summary 没写进去')
+    expect(newTool.output.render({ summary: '参数摘要' }, kept)[0].text).toContain('summary not written')
   })
 
   it('zk_new：归档同名会提醒并带出原因，但不拦', async () => {
@@ -3463,7 +3468,7 @@ describe('结构设置与记忆预算', () => {
     fs.writeFileSync(path.join(m4dir, 'MEMORY.md'), '# 记忆\n\n一条。\n')
     expect(() => zk.appendToNote(m4, 'AGENTS.md', '追加')).toThrow(/meta/)
     expect(() => zk.appendToNote(m4, 'MEMORY.md', '追加')).toThrow(/meta/)
-    expect(() => zk.appendToNote(m4, 'DREAMS.md', '追加')).toThrow(/笔记不存在|meta/)
+    expect(() => zk.appendToNote(m4, 'DREAMS.md', '追加')).toThrow(/Note not found|meta/)
     const created = await zk.createNote(m4, { title: '可追加的普通笔记', dir: 'notes/concepts', content: '正文' })
     expect(zk.appendToNote(m4, created.path, '追加一段').appendedChars).toBe(4)
     // 子目录里的同名文件是普通笔记，不算 meta
@@ -3599,11 +3604,11 @@ describe('cli: zk-kit new', () => {
 
       const bad = run('new', '--title', 'CLI 没有落点')
       expect(bad.status).not.toBe(0)
-      expect(bad.stderr ?? '').toContain('要给 dir')
+      expect(bad.stderr ?? '').toContain('requires dir')
 
       const offGroup = run('new', '--title', 'CLI 显式根目录', '--dir', 'notes', '--body', '正文')
       expect(offGroup.status).not.toBe(0)
-      expect(offGroup.stderr ?? '').toContain('不在任何 group')
+      expect(offGroup.stderr ?? '').toContain('not under any group')
       // 被拒的调用不留文件：notes/ 根上一个 .md 都不该有
       expect(fs.readdirSync(path.join(dir, 'notes')).filter((f) => f.endsWith('.md'))).toEqual([])
 
@@ -4214,8 +4219,8 @@ describe('0.8.x：记忆与笔记本加固', () => {
     expect(lint.memoryLinks.unlinked).toBe(1)
     expect(lint.memoryLinks.retired).toBe(1)
     expect(lint.memoryLinks.retiredBroken).toBe(1)
-    // 退役行指向的目标也会在「失效链接」里报一次：两句话意思不同，不合并
-    expect(lint.memoryLinks.total).toBe(1)
+    // 退役行是历史，只在 retiredBroken 报新结论失效。
+    expect(lint.memoryLinks.total).toBe(0)
     expect(lintLib.formatMemoryLinks(lint.memoryLinks)).toContain('1 条已退役，其中 1 条的新结论不是活笔记')
   })
 
@@ -4799,7 +4804,7 @@ describe('角色人格（人格壳与可观测）', () => {
     expect(metaLib.isMetaPath('PERSONA.md')).toBe(true)
     expect(metaLib.isMetaPath('notes/PERSONA.md')).toBe(false)
     fs.writeFileSync(path.join(cfg.notebook, 'PERSONA.md'), '# 人写的角色\n')
-    expect(() => zk.appendToNote(cfg, 'PERSONA.md', 'agent 想追加')).toThrow(/meta 文件/)
+    expect(() => zk.appendToNote(cfg, 'PERSONA.md', 'agent 想追加')).toThrow(/meta file/)
     expect(fs.readFileSync(path.join(cfg.notebook, 'PERSONA.md'), 'utf8')).toBe('# 人写的角色\n')
   })
 
@@ -5223,7 +5228,7 @@ describe('v3.3：写路径相似提醒', () => {
 
       // 精确同名仍然是写入前的硬错误，不因为有了 similar 就放行
       await expect(zk.createNote(cfg, { title: '记忆系统的召回质量', dir: 'notes/concepts', content: '又一遍' }))
-        .rejects.toThrow(/同名笔记已存在/)
+        .rejects.toThrow(/A note with this (?:name|title) already exists/)
 
       // 同一份实现：写路径的分数与周审 lint 的分组分数逐条一致
       await zk.indexNotebook(cfg)
@@ -5353,7 +5358,7 @@ describe('索引状态与冷启动', () => {
         const err = await zk.allNotes(cfg).catch((e: unknown) => e)
         expect(err).toBeInstanceOf(zk.ZkError)
         expect((err as { code?: string }).code).toBe('index-building')
-        expect(String((err as Error).message)).toContain('索引还没建好')
+        expect(String((err as Error).message)).toContain('Index not ready yet')
       })
       const log1 = calls(log)
       expect(log1).toHaveLength(1) // 只有那次 index；没有任何 list 被起起来
@@ -5747,7 +5752,7 @@ describe('R6: 写后可读', () => {
       )
       await withPolicy({ waitMs: 120 }, async () => {
         const warning = await zk.flushIndexIfDirty(c)
-        expect(warning).toContain('完整但可能过期')
+        expect(warning).toContain('complete but possibly stale')
       })
       expect(indexCalls(log)).toBe(0)
       const s = zk.indexDirtyState(c)
@@ -5770,7 +5775,7 @@ describe('R6: 写后可读', () => {
       const db = path.join(c.notebook, '.zk', 'notebook.db')
       const old = new Date(Date.now() - 10_000)
       fs.utimesSync(db, old, old)
-      expect(zk.indexLagHint(c)).toContain('新增 / 删除 / 改名')
+      expect(zk.indexLagHint(c)).toContain('added / removed / renamed')
     } finally {
       fs.rmSync(c.notebook, { recursive: true, force: true })
     }
@@ -5785,7 +5790,7 @@ describe('R6: 写后可读', () => {
       zk.appendToNote(c, 'notes/seed.md', '锁窗口里的写入')
       await withPolicy({ lockWaitMs: 60 }, async () => {
         const warning = await zk.flushIndexIfDirty(c)
-        expect(warning).toContain('完整但可能过期')
+        expect(warning).toContain('complete but possibly stale')
       })
       // 没把别人的锁当垃圾清掉，也就没起第二个 zk index
       expect(indexCalls(log)).toBe(0)
@@ -5840,7 +5845,7 @@ describe('R6: 写后可读', () => {
     try {
       const { c } = stubZk(dir)
       zk.markIndexDirty(c)
-      expect(zk.indexLagHint(c)).toContain('1 次写入没进索引')
+      expect(zk.indexLagHint(c)).toContain('1 write not yet indexed')
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -7812,7 +7817,7 @@ describe('依据回对（evidence）：把真值地址摆到结论旁边', () =>
   })
 
   test('noteEvidenceOf：无出处小节返回空；Quotes / References 别名同样认；三项都有界', () => {
-    expect(evidenceLib.noteEvidenceOf('# 甲\n\n正文一段。')).toEqual({ quotes: [], urls: [], links: [] })
+    expect(evidenceLib.noteEvidenceOf('# 甲\n\n正文一段。')).toEqual({ quotes: [], urls: [], links: [], references: [], hasLocalQuote: false })
     const many = [
       '## Quotes',
       ...Array.from({ length: 20 }, (_, i) => `- 引文 ${i} https://e.com/${i} [[notes/s${i}]]`),
@@ -8600,8 +8605,60 @@ describe('zk_memory_report：MEMORY 条目与检索命中观测', () => {
       )
       const linted = lintLib.memoryLinkIssues(c, (await zk.scanNotes(c)).notes, { completeness: 'complete' })
       expect(linted.items.map(({ link, reason }) => [link, reason])).toEqual(
-        targets.slice(0, 3).map((target) => [target, 'superseded']),
+        targets.map((target) => [target, 'superseded']),
       )
+    } finally { restore() }
+  })
+
+  it('复核与纠错闭环：工具预演、用户确认、CLI 历史、召回与注入一致', async () => {
+    const { c, dir } = await setup('nb-memory-correction')
+    try {
+      const file = path.join(dir, 'MEMORY.md')
+      const history = path.join(dir, '.zk', 'memory-verifications.json')
+      const old = '- 2026-01-01 旧结论向东 [[notes/route.md]]'
+      const replacement = '- 2026-01-02 新结论向西 [[notes/route.md]]'
+      write(c, 'route.md', note('路线', day(0), '## 出处\n\n- 原话：向西\n'))
+      fs.writeFileSync(file, old + '\n')
+      await zk.indexNotebook(c)
+      const report = await memoryReportLib.memoryReport(c)
+      const claimId = report.entries[0]!.claimId
+      expect(report.entries[0]!.verdict).toBe('pending')
+      const dream = tool(dir, 'zk_dream')
+      const dreamed = await dream.execute({}, env()) as Record<string, unknown>
+      expect(undeclaredKeys(dreamed, dream.output.schema)).toEqual([])
+      expect(JSON.stringify(dreamed)).toContain(claimId)
+      const writer = tool(dir, 'zk_memory_write')
+      const run = async (args: Record<string, unknown>) => {
+        const out = await writer.execute(args, env()) as Record<string, unknown>
+        expect(undeclaredKeys(out, writer.output.schema)).toEqual([])
+        expect(lossyPaths(out)).toEqual([])
+        return out
+      }
+      const verify = { action: 'verify', claim_id: claimId, verdict: 'contradicted' }
+      const review = await run(verify)
+      expect(review.performed).toBe(false)
+      expect(fs.existsSync(history)).toBe(false)
+      expect((await run({ ...verify, dry_run: false, expect_stamp: review.stamp })).performed).toBe(true)
+      expect((await memoryReportLib.memoryReport(c)).entries[0]!.verdict).toBe('contradicted')
+      const correction = { action: 'correct', claim_id: claimId, entry: replacement }
+      const preview = await run(correction)
+      expect(preview.performed).toBe(false)
+      expect(fs.readFileSync(file, 'utf8')).toBe(old + '\n')
+      await expect(run({ ...correction, dry_run: false, expect_stamp: 'stale' })).rejects.toThrow(/重新预演/)
+      const applied = await run({ ...correction, dry_run: false, expect_stamp: preview.stamp })
+      expect(applied.performed).toBe(true)
+      expect(applied.recallChecked).toBe(true)
+      expect(applied.staleClaimPresent).toBe(false)
+      expect(fs.readFileSync(file, 'utf8')).toContain('[superseded ')
+      expect(memory.buildMemoryPayload(c).text).toContain('新结论向西')
+      expect(memory.buildMemoryPayload(c).text).not.toContain('旧结论向东')
+      const next = await memoryReportLib.memoryReport(c)
+      expect(next.entries[0]!.claimId).not.toBe(claimId)
+      expect(next.entries[0]!.verdict).toBe('pending')
+      const cli = path.resolve(import.meta.dir, '../dist/cli.js')
+      const saved = spawnSync('node', [cli, 'verify', '--history', '--json'], { cwd: dir, env: { ...process.env, DSH_WORKSPACE: dir }, encoding: 'utf8' })
+      expect(saved.status).toBe(0)
+      expect(JSON.parse(saved.stdout)[0]).toMatchObject({ claimId, verdict: 'contradicted' })
     } finally { restore() }
   })
 

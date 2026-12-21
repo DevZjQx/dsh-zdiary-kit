@@ -1,35 +1,36 @@
 /**
- * 模板小节的判定与合并：空槽识别（`emptyTemplateSlots`）与「正文自己写了同名小节」（`mergeTemplateSlots`）。
+ * Template section detection and merging: empty-slot detection (`emptyTemplateSlots`) and
+ * "body wrote its own section with the same title" (`mergeTemplateSlots`).
  *
- * 根因是模板的 `{{content}}` 位置：`ENTRY_TEMPLATE` 是 `## Summary` → `## Content` → `{{content}}`，
- * `SOURCE_TEMPLATE` 是 `## Summary` → `## Key claims` → `## Quotes` → `{{content}}`。
- * 正文第一行就是 `## Summary` / `## 一句话` 时，前面那些槽必然空着，或者同一节出现两次 ——
- * 这不是内容缺失，是排版噪声。
+ * Root cause is where `{{content}}` sits in the template: `ENTRY_TEMPLATE` is `## Summary` → `## Content` → `{{content}}`,
+ * `SOURCE_TEMPLATE` is `## Summary` → `## Key claims` → `## Quotes` → `{{content}}`.
+ * When the body starts with `## Summary` / `## One sentence`, earlier slots stay empty or the same section
+ * appears twice — this is formatting noise, not missing content.
  *
- * 为什么只认这三个槽：
- *   · `## Summary` 本来就选填（`zk_new` 给了 summary 才填），空着不是问题；
- *   · `## Links` 大多数笔记没有出链，空着是常态；
- *   · 其余标题（`## 一句话` / `## 问题：…`）是正文自己的结构，空不空由作者决定。
+ * Why only these three slots:
+ *   · `## Summary` is optional anyway (`zk_new` fills it only when summary is given); empty is fine;
+ *   · `## Links` is empty for most notes without outgoing links; that is normal;
+ *   · Other headings (`## One sentence` / `## Question: ...`) are the body's own structure; the author decides.
  *
- * 只看「槽空着」不够：`## Content` 空 + 整篇没有正文（新建的空笔记）不算错位。
- * 所以再加一条：必须存在另一个有内容的二级小节，才说明内容在、只是没放进槽里。
+ * "Slot is empty" alone is not enough: empty `## Content` + no body at all (a new empty note) is not misplacement.
+ * So require another level-2 section with content, proving content exists but was not placed in the slot.
  *
- * 只认 ATX 标题，收尾井号是装饰。frontmatter 和 HTML 块注释不算内容；
- * 围栏代码块算内容，但里面的 `##` 不算标题。
+ * Only ATX headings count; trailing hashes are decorative. frontmatter and HTML block comments do not count as content;
+ * fenced code blocks count as content, but `##` inside them are not headings.
  */
 import { fenceMarker } from './fence.js';
-/** 模板里装正文 / 论断 / 摘录的二级小节（英文模板标题，小写比较） */
+/** Level-2 template sections holding content / claims / quotes (English template titles, compared lowercase) */
 export const TEMPLATE_CONTENT_SLOTS = ['content', 'key claims', 'quotes'];
-/** 空着也不代表错位的二级小节：Summary 选填，Links 常年为空 */
-const NEUTRAL_SECTIONS = ['summary', '摘要', 'links', '链接'];
-/** 正文与模板可能各写一份的二级小节：合并时按这些键认出「同一节」 */
-const MERGE_KEYS = [...TEMPLATE_CONTENT_SLOTS, 'summary', '摘要', 'links', '链接'];
-/** 链接小节：合并时按行去重，避免同一对双链出现两次 */
-const LINK_KEYS = ['links', '链接'];
+/** Level-2 sections where empty is not misplacement: Summary is optional, Links is usually empty */
+const NEUTRAL_SECTIONS = ['summary', '\u6458\u8981', 'links', '\u94fe\u63a5'];
+/** Level-2 sections that body and template may each write: merge recognizes "same section" by these keys */
+const MERGE_KEYS = [...TEMPLATE_CONTENT_SLOTS, 'summary', '\u6458\u8981', 'links', '\u94fe\u63a5'];
+/** Link sections: deduplicated by line when merging so the same wiki link does not appear twice */
+const LINK_KEYS = ['links', '\u94fe\u63a5'];
 function normalizeHeading(title) {
     return title.trim().replace(/\s+/g, ' ').toLowerCase();
 }
-/** 分开保留正文与可识别标题的行；两份都保持原行号。 */
+/** Keep body and heading-recognizable lines separately; both preserve original line numbers. */
 function sectionLines(input) {
     const body = input.slice();
     if ((body[0] ?? '').trim() === '---') {
@@ -46,7 +47,7 @@ function sectionLines(input) {
     let inComment = false;
     for (let i = 0; i < body.length; i++) {
         const line = body[i];
-        // 注释内的围栏与围栏内的注释都只是文本，不开启另一种块。
+        // Fences inside comments and comments inside fences are plain text; neither opens the other kind of block.
         if (inComment || (!fence && /^ {0,3}<!--/.test(line))) {
             headingLines[i] = '';
             let rest = inComment ? line : line.trimStart().slice(4);
@@ -84,7 +85,7 @@ function headingsOf(masked) {
     }
     return heads;
 }
-/** 一篇笔记的二级小节标题（按出现顺序，围栏与注释里的不算）。给人看「这篇实际写了什么」。 */
+/** Level-2 section headings of a note (in order; fenced code and comments excluded). Shows "what this note actually contains". */
 export function sectionHeadings(content) {
     const { headingLines } = sectionLines(String(content ?? '').split(/\r?\n/));
     return headingsOf(headingLines).filter((h) => h.level === 2).map((h) => h.title);
@@ -99,20 +100,20 @@ function trimBlank(lines) {
         end--;
     return lines.slice(start, end);
 }
-/** 结尾只留一个换行（合并会在末尾留下多余空行） */
+/** Leave exactly one trailing newline (merging can leave extra blank lines at the end) */
 function endDoc(text) {
     return text.replace(/\n+$/, '\n');
 }
 /**
- * 找出空着的内容槽；没有（或没有「正文写到了别处」这个前提）就给空数组。
- * 纯函数、只读文本：`zk_new` 建完收尾与 `zk_lint` 巡检共用同一份判定。
+ * Find empty content slots; returns [] if none (or if content was not written elsewhere).
+ * Pure function over text: `zk_new` post-create cleanup and `zk_lint` share this judgment.
  */
 export function emptyTemplateSlots(content) {
     const { body, headingLines } = sectionLines(String(content ?? '').split(/\r?\n/));
     const heads = headingsOf(headingLines);
     const slots = new Set(TEMPLATE_CONTENT_SLOTS);
     const neutral = new Set(NEUTRAL_SECTIONS);
-    /** 这一节到下一个同级 / 更高级标题之间（1 起、含上界） */
+    /** End line of this section before the next same-or-higher heading (1-based, inclusive) */
     const sectionEnd = (k) => {
         for (let i = k + 1; i < heads.length; i++) {
             if (heads[i].level <= heads[k].level)
@@ -138,7 +139,7 @@ export function emptyTemplateSlots(content) {
         .filter((h, k) => h.level === 2 && slots.has(normalizeHeading(h.title)) && isEmptySection(k))
         .map((h) => ({ heading: h.title, line: h.line }));
 }
-/** 某一节的正文范围（0 起、左闭右开）：标题行之后到下一个同级 / 更高级标题之前 */
+/** Body range of a section (0-based, half-open): after its heading line up to the next same-or-higher heading */
 function sectionRange(heads, index, lineCount) {
     const start = heads[index].line;
     for (let i = index + 1; i < heads.length; i++) {
@@ -147,7 +148,7 @@ function sectionRange(heads, index, lineCount) {
     }
     return [start, lineCount];
 }
-/** 删掉一段行，顺手把两端的空行接缝收成一个 */
+/** Delete a range of lines and collapse the blank-line seam at both ends into one */
 function removeLines(lines, start, end) {
     lines.splice(start, end - start);
     if (start > 0 && start < lines.length && isBlank(lines[start - 1]) && isBlank(lines[start])) {
@@ -155,9 +156,9 @@ function removeLines(lines, start, end) {
     }
 }
 /**
- * 内容搬完后仍然空着的模板内容槽，且正文在**别的二级小节**里确实有内容。
- * 与 `emptyTemplateSlots` 的区别：后者只在「另有一个自起小节」时报（巡检口径），
- * 这里只要别处有内容就算空壳 —— 例如只给了 `## Key claims`、`## Quotes` 就该删掉。
+ * Template content slots that stay empty after moving content, while the body has content in **another level-2 section**.
+ * Difference from `emptyTemplateSlots`: that one only reports when there is an ad-hoc section (lint rule);
+ * here any content elsewhere makes it an empty shell — e.g. only `## Key claims` given, so `## Quotes` should be deleted.
  */
 function emptyContentShells(content) {
     const { body, headingLines } = sectionLines(String(content ?? '').split(/\r?\n/));
@@ -185,18 +186,20 @@ function emptyContentShells(content) {
         .map(({ h }) => ({ heading: h.title, line: h.line }));
 }
 /**
- * 把正文自己写的那份模板小节合进模板槽：`## Summary` / `## Content` / `## Key claims` / `## Quotes` /
- * `## Links` 重复出现时，后出现的那份内容搬进第一次出现的位置，重复标题删掉；`## Links` 按行去重。
+ * Merge the body's own copy of template sections into template slots: when `## Summary` / `## Content` /
+ * `## Key claims` / `## Quotes` / `## Links` appear more than once, move later content into the first
+ * occurrence and delete duplicate headings; `## Links` is deduplicated by line.
  *
- * 搬完仍空着的内容槽（Content / Key claims / Quotes）在「正文另有内容」时整节删掉 ——
- * 留着就是模板的排版噪声，`emptyTemplateSlots` 也会一直报它。判断复用同一份 `emptyTemplateSlots`。
+ * Content slots still empty after moving (Content / Key claims / Quotes) are deleted entirely when the body has
+ * content elsewhere — keeping them is template formatting noise and `emptyTemplateSlots` keeps reporting them.
+ * Reuses the same `emptyTemplateSlots` logic.
  *
- * 幂等：合并过的文本再跑一次不再变化。围栏 / 注释里的 `##` 不算标题。
+ * Idempotent: running on already merged text makes no change. `##` inside fences / comments are not headings.
  */
 export function mergeTemplateSlots(content) {
     const merged = [];
     let lines = String(content ?? '').split(/\r?\n/);
-    // 每次把「同一键的第二个小节」搬进模板槽（按文档顺序）；搬动之后重新取一次标题位置。
+    // Each iteration moves the second section with same key into the template slot (document order); re-read heading positions after moving.
     for (let guard = 0; guard < 64; guard++) {
         const heads = headingsOf(sectionLines(lines).headingLines);
         const occurrences = new Map();
@@ -226,7 +229,7 @@ export function mergeTemplateSlots(content) {
         const [targetStart, targetEnd] = sectionRange(heads, first, lines.length);
         const [dupStart, dupEnd] = sectionRange(heads, later, lines.length);
         const incoming = trimBlank(lines.slice(dupStart, dupEnd));
-        // 先删后面的重复小节（它一定在模板槽之后，不影响前面的行号），再往槽里搬。
+        // Delete the later duplicate section first (it is after the template slot and does not affect earlier line numbers), then move content in.
         removeLines(lines, duplicate.line - 1, dupEnd);
         const existing = trimBlank(lines.slice(targetStart, targetEnd));
         const link = LINK_KEYS.includes(normalizeHeading(target.title));
@@ -247,16 +250,16 @@ export function mergeTemplateSlots(content) {
                 ? [...existing, '', ...incoming]
                 : [...existing, ...incoming];
         }
-        // 标题下留一个空行，节末再留一个空行（下一个标题由原位置接上）
+        // Leave one blank line under the heading and one at the end of the section (next heading follows at its original place)
         lines.splice(targetStart, targetEnd - targetStart, ...(combined.length ? ['', ...combined, ''] : ['']));
         merged.push(duplicate.title);
     }
-    // 搬完仍空着的模板内容槽：正文另有内容时整节删掉（Summary / Links 不动）。
+    // Template content slots still empty after moving: delete the whole section when body has content elsewhere (Summary / Links untouched).
     const dropped = [];
     for (let guard = 0; guard < 8; guard++) {
         const text = lines.join('\n');
-        // 只在「合并过」或「巡检本来就会报」时删壳：正文没有任何小节的来源笔记里，
-        // 纯文本会落在最后一个槽（Quotes）下面 —— 那种情况删壳等于删掉唯一的结构，不动。
+        // Only drop shells when "merged" or "lint would report it": in source notes with no body sections,
+        // plain text sits under the last slot (Quotes) — deleting the shell there removes the only structure, so leave it.
         if (!merged.length && !emptyTemplateSlots(text).length)
             break;
         const slot = emptyContentShells(text)[0];

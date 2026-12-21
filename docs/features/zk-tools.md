@@ -481,7 +481,7 @@ flat（没有 `## Events`）要求 `## HH:MM`，顺序检查跨全文。时间�
 
 **MEMORY 条目级报告.** `zk_memory_report` 只报告现行条目、计数与 search/query/recall 的观测命中，不改笔记、不写 sidecar。
 
-- `entries[]` 不含退役条目：`entry`（首行摘要）、`date` / `ageDays`（无日期为 -1）、`words` 和 `sources[]`。
+- `entries[]` 不含退役条目：`claimId`（完整条目的内容哈希）、`verdict`（最近裁决）、`entry`（首行摘要）、`date` / `ageDays`（无日期为 -1）、`words` 和 `sources[]`。
   `limit`（1–200，默认 50）和 `band`（默认 `all`）只缩减 `entries`，`counts` 仍统计全部现行条目。
 - `lastRecall` / `recallDays` / `recallKinds` 来自可关联的 sidecar 命中记录；命中只表示检索结果包含来源，
   不代表条目被使用或阅读。`hot` = 7 天内命中，`warm` = 30 天内，`cold` = 更早，`never` = 条目超过 30 天且未观测到命中。
@@ -491,7 +491,7 @@ flat（没有 `## Events`）要求 `## HH:MM`，顺序检查跨全文。时间�
 - 来源与 `zk_dream` 共用解析器：路径 / 标题 / ID 三种写法都核对 `status: superseded`；直接路径无需 zk；
   展示的链接仍有未解析目标时，至多一次有上限的 `zk list`（最多取 `MAX_SCAN + 1` 条以检测触顶）。
   `archived` 包括归档与手工标记 `status: superseded` 的笔记；扫描不完整或不可用时，未能确认的目标是 `unknown`，不是 `missing`（断链）。
-  dream 不把明确指向归档的有意引用当作来源失效，也不把未知的来源当作退役依据；lint 同样不把未知当断链。
+  dream 的退役候选保留历史引用语义；但活 MEMORY 条目明确指向归档时，注入会拦截，lint 会给出定位及可解析的替代路径。未知不等于断链。
 
 
 **写后可读.** `zk_append` / `zk_link` / `zk_new` 的 `summary` 回填 / 改名 / 搬归档之后，
@@ -508,8 +508,8 @@ dirty 留到下次读。**回退只允许落在完整 db 上**：db 不完整（
 
 **记忆写路径.** `zk_memory_write` 是第一个写根目录 meta 的工具；
 所有 `zk_append` / `zk_new` / `zk_link` / `zk_supersede` 仍一律拒写 meta（`isMetaPath`）。
-入参 `target: MEMORY|USER`、`entry`（调用方给全文）、`action: add|retire`、`dry_run`（默认 true）、
-`expect_stamp`（可选，预演返回的 `fileStamp`）。机械门全在 `lib/memory-write.ts`：
+入参 `target: MEMORY|USER`、`entry`（调用方给全文）、`action: add|retire|verify|correct`、`dry_run`（默认 true）、
+`expect_stamp`（可选，预演返回的 `fileStamp`）。`verify` / `correct` 仅支持 MEMORY，需 `claim_id`，分别带 `verdict` / `entry`；详见 [复核与纠错](memory.md#复核与纠错)。以下是追加动作的机械门：
 
 1. 形状：`splitMemoryEntries(entry)` 必须恰好一条顶层列表项，不带额外段落；
 2. 日期：`entryDate()` 要能解析出合法 `YYYY-MM-DD`（与 `memoryFormatDebt` 同一份口径）；
@@ -522,8 +522,7 @@ dirty 留到下次读。**回退只允许落在完整 db 上**：db 不完整（
 6. 落盘：`tmp + rename` 原子写，只往文件末尾追加；每次真写把 pre-image 摘要（前 40 行 / 4000 字）与一行 diff
    追加到 `DREAMS.md`。
 
-**边界**：不替换 / 合并现有条目、不自动补日期 / 来源、不提议退役哪条；`retire` 追加的是调用方给的
-`- [superseded …]` 标记，真正让某条现行结论退役仍需原生 edit 改写那一行（语义判断）。
+**边界**：追加动作不替换 / 合并现有条目、不自动补日期 / 来源；`correct` 依据用户选择的 claim_id 替换并退役原条目，保留历史，不自动裁决语义。
 `WORKFLOW_TEMPLATE` 的「改 MEMORY.md 之前」补一行「先 `zk_memory_write` 预演」；`zk_context` 保持只读预览。
 **成本**：格式门要核实标题式来源，走一次 `scanNotes`（**1 个 zk 子进程**，与 `zk_lint` 同口径）；
 容量 / 日期 / 并发门都是纯 JS。

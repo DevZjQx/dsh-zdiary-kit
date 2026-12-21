@@ -1,25 +1,26 @@
 /**
- * 标题相似度（唯一一份）：周审 lint 与 zk_new 的写路径提示共用。
+ * Title similarity (single implementation): shared by weekly lint and zk_new's write-path hints.
  *
- * 为什么单独一个文件：lint.ts 已经 import zk.ts，zk.ts 反向 import lint.ts 会成环；
- * 相似判定抽到无依赖的小模块，两边都往下 import。
+ * Why a separate file: lint.ts already imports zk.ts, so zk.ts importing lint.ts would create a cycle;
+ * similarity logic lives in a dependency-free module that both import downward.
  *
- * 纯机械：NFKC → 小写 → 去标点 / 空白，按字符二元组算 Jaccard ≥ 0.6；
- * 短串（≥ 6 字）被长串包含也算命中。不做语义判断、不调模型、不建索引。
+ * Purely mechanical: NFKC → lowercase → strip punctuation / whitespace, character-bigram Jaccard ≥ 0.6;
+ * a short string (≥ 6 code points) contained in a longer one also matches. No semantic judgment, no model,
+ * no index.
  */
 import path from 'node:path';
 import { normalizeTitle } from './wikilink.js';
-/** 字符二元组 Jaccard 下限 */
+/** Lower bound for character-bigram Jaccard */
 const SIMILAR_RATIO = 0.6;
-/** 短串被长串包含时，短串至少要这么长（码点数） */
+/** Minimum code-point length for a short string to match by containment */
 const SIMILAR_SHORT = 6;
-/** 标题短于这个码点数不参与比较：二元组太少（RAG / RAG 2 会算出 0.67），噪声大于信号 */
+/** Titles shorter than this many code points are not compared: too few bigrams (RAG / RAG 2 scores 0.67), noise > signal */
 const SIMILAR_MIN = 4;
-/** 比较用的标题：NFKC → 小写 → 去标点 / 空白。中文不改字，只抹掉排版差异 */
+/** Comparison form of a title: NFKC → lowercase → strip punctuation / whitespace; CJK characters unchanged, only typography differences removed */
 function similarKey(title) {
     return String(title ?? '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
 }
-/** 字符二元组；单字标题退化成单字本身（否则集合为空，永远算不出相似） */
+/** Character bigrams; a one-character title falls back to itself (otherwise the set is empty and never similar) */
 function bigrams(key) {
     const chars = [...key];
     const out = new Set();
@@ -29,7 +30,7 @@ function bigrams(key) {
         out.add(chars[0]);
     return out;
 }
-/** Jaccard 相似度（0–1） */
+/** Jaccard similarity (0–1) */
 function jaccard(a, b) {
     if (a.size === 0 || b.size === 0)
         return 0;
@@ -40,20 +41,21 @@ function jaccard(a, b) {
     return shared / (a.size + b.size - shared);
 }
 /**
- * 可比较的标题；空标题与纯数字（日期 / 编号）返回 null。
- * 纯数字标题的相似度只反映「数字挨着」，不反映重复结论 —— 一年日记会吐出上千组误报。
+ * Comparable title; empty titles and pure numbers (dates / IDs) return null.
+ * Numeric-title similarity only reflects adjacent digits, not duplicate conclusions — a year of journal entries
+ * would produce thousands of false positives.
  */
 export function similarKeyOf(title) {
     const key = similarKey(title);
     if (!key || /^\d+$/.test(key))
         return null;
-    // size 按码点算（[...key].length），不混用 .length：后者数 UTF-16 单元，
-    // 标题带 emoji / 扩展区汉字时会比码点多一倍，「谁是短串」会判错。
+    // size counts code points ([...key].length), not UTF-16 .length: emoji / supplementary CJK in titles
+    // would double the count and misidentify which string is shorter.
     return { key, grams: bigrams(key), size: [...key].length };
 }
 /**
- * 两个标题的相似度（两位小数）；不相似返回 null。
- * 「短串被长串包含」命中时按下限 0.6 记 —— 否则 0.5 的分数会让「已经报了」看起来自相矛盾。
+ * Similarity of two titles (two decimals); null when not similar.
+ * Containment matches report the 0.6 floor — a 0.5 score would make an already-reported match look contradictory.
  */
 export function similarScore(a, b) {
     if (a.size < SIMILAR_MIN || b.size < SIMILAR_MIN)
@@ -67,11 +69,11 @@ export function similarScore(a, b) {
     return null;
 }
 /**
- * 写路径查重（P2）：同一目录里与 title 相似的已有标题，最多 max 条，分数降序。
+ * Write-path duplicate check (P2): existing titles in the same directory similar to title, up to max, highest score first.
  *
- * 只提示、不阻断：误报会挡住正常写作，是否合并仍是人的判断。
- * 归一化后全等的交给 duplicateTitles / createNote 的硬查重，这里不重复报。
- * 归档由调用方先滤掉 —— 这里不认识 Config，也不该自己判断哪些路径算归档。
+ * Hint only, never blocks: false positives would obstruct normal writing; merging is still a human decision.
+ * Exact matches after normalization are left to duplicateTitles / createNote's hard check and not repeated here.
+ * Archives are filtered out by the caller — this does not know Config and should not decide what counts as archived.
  */
 export function similarCandidates(notes, title, dir, max = 3) {
     const target = similarKeyOf(title);
@@ -83,8 +85,8 @@ export function similarCandidates(notes, title, dir, max = 3) {
     for (const note of notes) {
         if (!note.path || path.posix.dirname(note.path) !== dirKey)
             continue;
-        // 无标题的笔记用文件名 —— 与 `similarTitles` 的 `title || basename` 同口径，
-        // 否则写路径与周审的候选集不一样（分数一致也没用）。
+        // Untitled notes use the filename — same rule as `title || basename` in `similarTitles`,
+        // otherwise write-path and weekly-lint candidate sets differ (even with identical scores).
         const otherTitle = note.title || path.basename(note.path, path.extname(note.path));
         if (!otherTitle)
             continue;
@@ -101,13 +103,14 @@ export function similarCandidates(notes, title, dir, max = 3) {
     out.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
     return out.slice(0, max);
 }
-/** 标签的比较形态：NFKC → 小写 → 去首尾空白。不抹标点：`C++` 与 `C#` 是两件事 */
+/** Comparison form of a tag: NFKC → lowercase → trim. Punctuation preserved: `C++` and `C#` are different */
 function tagKey(tag) {
     return String(tag ?? '').normalize('NFKC').toLowerCase().trim();
 }
 /**
- * 与 `tag` 近义的已有标签，最多 `max` 条：大小写变体优先，其次按使用篇数降序。
- * `inventory` 由调用方给（写路径用建笔记前的全库快照，lint 用频次表），这里不读盘。
+ * Existing tags similar to `tag`, up to `max`: case variants first, then by usage count descending.
+ * `inventory` is supplied by the caller (write path uses a full-library snapshot before creating; lint uses a frequency table);
+ * this reads no disk.
  */
 export function similarTags(tag, inventory, max = 3) {
     const key = tagKey(tag);
@@ -125,7 +128,7 @@ export function similarTags(tag, inventory, max = 3) {
         if (other === key)
             kind = 'case';
         else {
-            // 长度按码点算（不混用 UTF-16 length），与 similarKeyOf 同一口径
+            // Count code points (not UTF-16 length), same as similarKeyOf
             const keySize = [...key].length;
             const otherSize = [...other].length;
             const [short, long, shortSize] = keySize <= otherSize ? [key, other, keySize] : [other, key, otherSize];

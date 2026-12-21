@@ -1,37 +1,39 @@
 /**
- * 一条双链「为什么存在」：链接所在的那一行 + 它所属的 `##` / `###` 小节。
+ * Why a wiki link exists: the line containing the link plus its enclosing `##` / `###` section.
  *
- * 为什么需要：`zk_walk` 原来只回邻居的标题 + `lead`，而 `lead` 是邻居首段 ——
- * 同一篇种子的所有出链拿到的是**逐字相同**的第一句，八条边长得一模一样。
- * 卢曼的 Sammelverweise 之所以是枢纽，不是因为一张卡写了 25 个编号，而是因为它写了
- * 「关于 X 见这几处」。没有这一行，1 跳退化成「8 个标题」，和全库无引导随机只差一个过滤条件。
+ * Why needed: `zk_walk` used to return only the neighbor's title + `lead`, and `lead` is the neighbor's first
+ * paragraph — every outgoing link from the same seed got the **exact same** first sentence, so eight edges
+ * looked identical. Luhmann's Sammelverweise are hubs not because a card lists 25 numbers, but because it says
+ * "about X, see these places". Without that line, one hop degrades to "8 titles", only a filter away from
+ * unguided random sampling of the whole library.
  *
- * 成本：`linkedNotes` 走的是 `zk list --format json`，`rawContent` **已经在传输字节里**，
- * 这里只是把被丢掉的那一段用起来 —— 纯内存 / 一次本地读，**不新增 zk 进程**。
+ * Cost: `linkedNotes` uses `zk list --format json`, and `rawContent` **is already in the transferred bytes**;
+ * this just uses the part that was thrown away — pure memory / one local read, **no extra zk process**.
  *
- * 口径：只认 wiki 双链与 Markdown 行内链接；找不到就不给这一栏（不猜、不拿「提到了标题」冒充链接）。
+ * Rules: only wiki links and Markdown inline links; if none is found, omit the field (no guessing, and
+ * "mentions the title" does not count as a link).
  */
 import path from 'node:path';
 import { fenceMask } from './fence.js';
 import { normalizeTitle } from './wikilink.js';
-/** 一行的回显上限（码点）：超了截断并留省略号，不把整段正文塞进工具输出 */
+/** Max echoed line length (code points): truncate with ellipsis, never stuff a whole paragraph into tool output */
 const MAX_LINE = 160;
 const WIKI = /\[\[([^[\]\n]+)\]\]/g;
-/** Markdown 行内链接 / 图片：[文字](目标 "标题")，目标可带尖括号 */
+/** Markdown inline link / image: [text](target "title"), target may use angle brackets */
 const MD = /!?\[[^\]\n]*\]\((<[^>\n]+>|[^)\s]+)[^)\n]*\)/g;
 const HEADING = /^(#{2,3})\s+(.+?)\s*#*\s*$/;
-/** `[[x|别名#节]]` 取 `x`；`<a%20b.md>` 去尖括号 */
+/** Take `x` from `[[x|alias#section]]`; strip angle brackets from `<a%20b.md>` */
 function destOf(rawLink) {
     return String(rawLink ?? '').split('|')[0].split('#')[0].trim().replace(/^<|>$/g, '');
 }
-/** 链接目标是否指向这篇笔记：稳定 id / 标题 / 相对路径 / 文件名 stem 四种写法 */
+/** Whether a link target points to this note: stable id / title / relative path / filename stem */
 function pointsAt(dest, target, sourcePath) {
     const raw = destOf(dest).replace(/\\/g, '/').replace(/^\.\//, '');
     if (!raw)
         return false;
     if (target.id && raw === target.id)
         return true;
-    // Markdown 链接可能是相对当前文件的位置：按源文件所在目录解析，避免 ../ 形态漏认
+    // Markdown links may be relative to the current file: resolve from the source file's directory so ../ forms match
     const joined = raw.startsWith('/') ? raw.replace(/^\/+/, '') : path.posix.normalize(path.posix.join(path.posix.dirname(sourcePath), raw));
     const noExt = joined.replace(/\.(md|markdown)$/i, '');
     const wantPath = normalizeTitle(target.path.replace(/\.(md|markdown)$/i, ''));
@@ -42,17 +44,18 @@ function pointsAt(dest, target, sourcePath) {
         return true;
     return normalizeTitle(path.posix.basename(noExt)) === wantStem;
 }
-/** 压空白 + 截断；截断用可见的省略号，不静默少字 */
+/** Collapse whitespace + truncate with a visible ellipsis, never silently shortening */
 function clip(line) {
     const flat = line.replace(/\s+/g, ' ').trim();
     const chars = [...flat];
     return chars.length > MAX_LINE ? chars.slice(0, MAX_LINE).join('') + '…' : flat;
 }
 /**
- * 在 `markdown` 里找到「指向 target」的那一行。`sourcePath` 是 `markdown` 所属笔记的相对路径
- * （用来解析 Markdown 链接的相对目标）。
+ * Find the line in `markdown` that points at target. `sourcePath` is the notebook-relative path of the note
+ * containing `markdown` (used to resolve relative Markdown link targets).
  *
- * 找不到返回 null —— 链接可能写成纯文本、也可能被重写过，这两种情况都不该编一行出来。
+ * Returns null when not found — the link may be plain text or have been rewritten, and neither case should
+ * fabricate a line.
  */
 export function linkContextOf(markdown, target, sourcePath) {
     const content = String(markdown ?? '');
@@ -62,7 +65,7 @@ export function linkContextOf(markdown, target, sourcePath) {
     const fenced = fenceMask(lines);
     let section = '';
     for (let i = 0; i < lines.length; i++) {
-        // 代码块里的 `[[...]]` 是例子，不是链接
+        // `[[...]]` inside code blocks are examples, not links
         if (fenced[i])
             continue;
         const line = lines[i] ?? '';

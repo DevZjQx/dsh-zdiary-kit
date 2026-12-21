@@ -27,7 +27,8 @@ import type { Config } from '../config/store.ts'
 import { DREAM_INTERVAL_DAYS, daysSinceDream, lastDreamDate } from './dream.ts'
 import { fenceMask } from './fence.ts'
 import { fileStamp } from './file-stamp.ts'
-import { entryDate, isRetiredEntry, memoryFormatDebt, memoryOrderDebt, splitMemoryEntries, stripRetiredEntries } from './memory-format.ts'
+import { entryDate, memoryFormatDebt, memoryOrderDebt, omitMemoryEntries, splitMemoryEntries, stripRetiredEntries } from './memory-format.ts'
+import { supersededWikiPath, wikiLinkTargets } from './wikilink.ts'
 import type { MemoryFormatDebt, MemoryOrderDebt } from './memory-format.ts'
 import { templateVersionOf } from './agents-template.ts'
 import { hasRecallSignal, lastRecallOf, readRecallSignal, type RecallSignal } from './recall-signal.ts'
@@ -47,6 +48,7 @@ export interface MemoryFileInfo {
   originalWords: number
   /** 退役条目占掉的词数（磁盘保留、注入省略；只有 MEMORY.md 可能 > 0） */
   retiredWords: number
+  blockedWords?: number
 }
 
 /** 人格文件（PERSONA.md）的一份 */
@@ -85,6 +87,7 @@ export interface MemoryPayload {
   retiredWords: number
   /** 退役条目的条数（与 `zk_lint.memoryLinks.retired` 同一口径） */
   retiredEntries: number
+  blockedEntries?: number
   /** 截断目录占用的词数（0 = 没有目录） */
   tocWords: number
   /** 记忆的格式债（与注入提示、`zk_lint` 同一个 `memoryFormatDebt`）：退役条目不算 */
@@ -110,10 +113,10 @@ export function formatFileShares(files: MemoryFileInfo[], tocWords = 0): string 
     .filter((f) => f.present || f.retiredWords > 0)
     .map((f) => {
       const label = f.name.replace(/\.md$/i, '')
-      const kept = Math.max(0, f.originalWords - f.retiredWords)
+      const kept = Math.max(0, f.originalWords - f.retiredWords - (f.blockedWords ?? 0))
       const truncated = kept > f.words ? `（原 ${kept}）` : ''
       const retired = f.retiredWords > 0 ? `（退役 ${f.retiredWords}）` : ''
-      return `${label} ${f.words}${truncated}${retired}`
+      return `${label} ${f.words}${truncated}${retired}${f.blockedWords ? `（失效 ${f.blockedWords}）` : ''}`
     })
   if (tocWords > 0) parts.push(`目录 ${tocWords}`)
   return parts.join(' · ')
@@ -354,7 +357,8 @@ function readMeta(cfg: Config): Array<{ name: MetaName; body: string }> {
   for (const name of META_FILES) {
     let body = ''
     try {
-      body = fs.readFileSync(path.join(cfg.notebook, name), 'utf8').trim()
+      const raw = fs.readFileSync(path.join(cfg.notebook, name), 'utf8')
+      body = name === 'MEMORY.md' ? raw.trimEnd() : raw.trim()
     } catch { /* 缺文件 = 空 */ }
     out.push({ name, body })
   }
@@ -408,7 +412,7 @@ function dreamNote(cfg: Config): string {
 
 /** 缓存里只放最近几个库：同一进程可能开着多个工作区（各自一个笔记本） */
 const PAYLOAD_CACHE_MAX = 8
-const payloadCache = new Map<string, MemoryPayload>()
+const payloadCache = new Map<string, { payload: MemoryPayload; sources: Map<string, string> }>()
 
 /** DREAMS.md 不进正文，但「上次做梦 N 天前」也算载荷的一部分 —— 它变了同样要重算 */
 const STAMPED_FILES = [...PERSONA_META_FILES, ...META_FILES, 'DREAMS.md'] as const
@@ -419,7 +423,7 @@ function payloadKeyOf(cfg: Config): string {
   const now = new Date()
   const day = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`
   // 影响这个载荷的预算都要进键：改配置不重新写入任何文件，漏一个就会拿到旧预算的载荷。
-  return `${cfg.notebook}|${cfg.memoryBudgetWords}|${cfg.personaBudgetWords}|${day}|${stamps}`
+  return `${cfg.notebook}|${cfg.archiveDir}|${cfg.memoryBudgetWords}|${cfg.personaBudgetWords}|${day}|${stamps}`
 }
 
 /**
@@ -435,38 +439,49 @@ function payloadKeyOf(cfg: Config): string {
 export function buildMemoryPayload(cfg: Config): MemoryPayload {
   const key = payloadKeyOf(cfg)
   const hit = payloadCache.get(key)
-  if (hit) return hit
-  const value = computePayload(cfg)
+  if (hit && [...hit.sources].every(([file, stamp]) => fileStamp(file) === stamp)) return hit.payload
+  const sources = new Map<string, string>()
+  const value = computePayload(cfg, (file) => sources.set(file, fileStamp(file)))
   if (payloadCache.size >= PAYLOAD_CACHE_MAX) {
     const oldest = payloadCache.keys().next().value
     if (oldest !== undefined) payloadCache.delete(oldest)
   }
-  payloadCache.set(key, value)
+  payloadCache.set(key, { payload: value, sources })
   return value
 }
 
 /** 真正的计算（无缓存）。词数只算一次：截断只改`original`副本，原文词数始终来自这里。 */
-function computePayload(cfg: Config): MemoryPayload {
+function eligibleMemory(cfg: Config, body: string, observe?: (file: string) => void) {
+  const retired = stripRetiredEntries(body)
+  if (!retired.count) retired.body = body
+  const blocked = omitMemoryEntries(retired.body, (entry) =>
+    wikiLinkTargets(entry).some((target) => supersededWikiPath(cfg, target, observe)))
+  if (!blocked.count) blocked.body = retired.body
+  return { retired, blocked }
+}
+
+function computePayload(cfg: Config, observe: (file: string) => void): MemoryPayload {
   const budget = cfg.memoryBudgetWords
   const files = readMeta(cfg)
   // 磁盘原文：files[].originalWords 与记忆页的对齐点，退役条目也算在里面
   const diskWords = new Map(files.map((f) => [f.name, countWords(f.body)]))
   const original = new Map(files.map((f) => [f.name, f.body]))
   // 退役条目：磁盘保留、注入省略。先去掉，后面的截断只面对活条目。
-  const omitted = stripRetiredEntries(original.get('MEMORY.md') ?? '')
-  if (omitted.count > 0) original.set('MEMORY.md', omitted.body)
+  const { retired: omitted, blocked } = eligibleMemory(cfg, original.get('MEMORY.md') ?? '', observe)
+  original.set('MEMORY.md', blocked.body)
   // 去掉退役行之后的内容词数：用来算「截断了多少」，不把省略算成截断
   const contentWords = new Map(files.map((f) => [f.name, countWords(original.get(f.name) ?? '')]))
   // 截断会改写这份计数；contentWords 保留原值，给 truncatedWords 与 files 用
   const words = new Map(contentWords)
   const total = (): number => [...words.values()].reduce((a, b) => a + b, 0)
   // 截断前的 MEMORY 正文（退役条目已剔除）：格式债要在丢之前数
-  const memorySource = original.get('MEMORY.md') ?? ''
+  // 格式检查仍覆盖磁盘上的活条目（包括来源失效的条目），与 lint 一致。
+  const memorySource = omitted.body
   // 格式债（P1）：日期 / 来源缺口的条数。只报告、不补 —— 但得摆到注入里，
   // 否则「按日期淘汰」对没日期的老库永远空转，而 lint 一周才跑一次。
   const debt = memoryFormatDebt(memorySource)
   // 位置债：同一份截断前正文，退役条目已剔除；只报告「新条目没写顶部 / 最旧并列」，不改文件
-  const orderDebt = memoryOrderDebt(memorySource)
+  const orderDebt = memoryOrderDebt(blocked.body)
   // 模板版本与记忆页共用这一份（只读首行 marker，不跑 lint）：0 = 没有标记或没有 AGENTS.md
   const agentsBody = original.get('AGENTS.md') ?? ''
   const templateVersion = agentsBody.trim() ? templateVersionOf(agentsBody) : 0
@@ -543,15 +558,18 @@ function computePayload(cfg: Config): MemoryPayload {
   // 退役条目不算截断：它按约定退役，不是被预算挤掉的
   const omittedNote = omitted.count > 0 ? `已省略 ${omitted.count} 条退役条目（见 MEMORY.md）` : ''
   // 这条提示本身也要吃饭：不把它算进 words，报出来的用量就会少一截
-  let finalWords = keptWords + countWords(toc) + countWords(omittedNote)
+  const blockedNote = blocked.count ? `已拦截 ${blocked.count} 条来源已废弃的 MEMORY 条目（见 zk_lint）` : ''
+  let finalWords = keptWords + countWords(toc) + countWords(omittedNote) + countWords(blockedNote)
   const contentSum = files.reduce((sum, f) => sum + (contentWords.get(f.name) ?? 0), 0)
   // 报「正文被截掉多少」，不是净减少：目录也会占词，混在一起会让人以为没丢多少
   const truncatedWords = Math.max(0, contentSum - keptWords)
   // 退役条目的词数：磁盘保留、注入省略 —— 与截断分开报，「原 X」从此只反映截断
-  const retiredWords = Math.max(0, (diskWords.get('MEMORY.md') ?? 0) - (contentWords.get('MEMORY.md') ?? 0))
+  const activeWords = countWords(omitted.body)
+  const retiredWords = Math.max(0, (diskWords.get('MEMORY.md') ?? 0) - activeWords)
+  const blockedWords = Math.max(0, activeWords - (contentWords.get('MEMORY.md') ?? 0))
 
   let memoryInner = ''
-  if (bodies.length > 0) {
+  if (bodies.length > 0 || blockedNote) {
     const notes: string[] = []
     // 截断时也带上格式债（P1）：先量词数，放不下就整条不加 —— 提示自己也要吃饭。
     // 已经要说「只能按位置丢」时跳过没日期那半句，避免同一个数报两遍。
@@ -561,6 +579,7 @@ function computePayload(cfg: Config): MemoryPayload {
       notes.push(`已截断 ${truncatedWords} 词${append}`)
     }
     if (omittedNote) notes.push(omittedNote)
+    if (blockedNote) notes.push(blockedNote)
     // 一条日期都没有只能按位置丢：说出来，别让人以为是按日期挑的
     // 数字取内存里那份格式债，不在这里另数一遍（退役条目算不算会两边不一致）
     if (fellBack && truncatedWords > 0) {
@@ -653,6 +672,7 @@ function computePayload(cfg: Config): MemoryPayload {
     truncatedWords,
     retiredWords,
     retiredEntries: omitted.count,
+    ...(blocked.count ? { blockedEntries: blocked.count } : {}),
     tocWords: countWords(toc),
     formatDebt: debt,
     orderDebt,
@@ -664,6 +684,7 @@ function computePayload(cfg: Config): MemoryPayload {
       // files[].body 始终是原文件内容（截断只改 original 副本）；退役条目也算在原文里
       originalWords: diskWords.get(f.name) ?? 0,
       retiredWords: f.name === 'MEMORY.md' ? retiredWords : 0,
+      ...(f.name === 'MEMORY.md' && blocked.count ? { blockedWords } : {}),
     })),
     persona: {
       present: personaBodies.length > 0,
@@ -831,13 +852,12 @@ export function memoryCapacity(cfg: Config, opts: MemoryCapacityOptions = {}): M
 
   let body = ''
   try { body = fs.readFileSync(path.join(cfg.notebook, 'MEMORY.md'), 'utf8') } catch { /* 缺文件 = 空 */ }
-  const debt = memoryFormatDebt(body)
-  const orderDebt = memoryOrderDebt(body)
-  const retired = stripRetiredEntries(body).count
-  // 退役条目注入时已省略，不会因预算被丢 —— 预告里不列它们
-  const entries = splitMemoryEntries(body)
+  const { retired: omitted, blocked } = eligibleMemory(cfg, body)
+  const debt = memoryFormatDebt(omitted.body)
+  const orderDebt = memoryOrderDebt(blocked.body)
+  const retired = omitted.count
+  const entries = splitMemoryEntries(blocked.body)
     .map((entry, index) => ({ entry, index, date: entryDate(entry) }))
-    .filter((row) => !isRetiredEntry(row.entry))
   // 最旧日期 / 并列条数取唯一口径（与注入提示、记忆页、zk_lint 同一个 memoryOrderDebt），
   // 免得「N 条同日」在 zk_context 和周审里对不上
   const oldestDate = orderDebt.oldestDate

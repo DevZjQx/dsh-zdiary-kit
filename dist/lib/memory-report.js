@@ -21,6 +21,7 @@ import { hasRecallSignal, readRecallSignal, recallEntryOf, RECALL_PROTECT_DAYS }
 import { retireEntrySummary, sourceTargetsOf } from './retire.js';
 import { resolveWikiTarget, wikiIndex } from './wikilink.js';
 import { hasNotebook, MAX_SCAN, scanNotes } from './zk.js';
+import { memoryClaimId, readMemoryVerifications } from './memory-verification.js';
 /** hot 的界：最近这么多天内观测到命中。与 warm 的 RECALL_PROTECT_DAYS = 30 配对使用。 */
 export const HOT_DAYS = 7;
 /**
@@ -108,7 +109,10 @@ export async function memoryReport(cfg, opts = {}, signal) {
                 throw err;
         }
     }
+    const verdicts = new Map(readMemoryVerifications(cfg).map((record) => [record.claimId, record.verdict]));
     const entries = shown.map(({ entry, date, last, ageDays, band, targets }) => ({
+        claimId: memoryClaimId(entry),
+        verdict: verdicts.get(memoryClaimId(entry)) ?? 'pending',
         entry: retireEntrySummary(entry),
         date,
         ageDays,

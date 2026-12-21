@@ -1,29 +1,32 @@
 /**
- * 正文里的「纯标签段」：整段只有 `#a #b`，一个字的正文都没有。
+ * "Tag-only paragraphs" in the body: the whole paragraph is just `#a #b`, with no prose at all.
  *
- * 这是 frontmatter `tags` 的第二份真相 —— 模板带 `tags: []` 之后，`zk-new` 已经只写
- * frontmatter（见 `frontmatter.ts` 的 `placeTags`），但旧版本 / 手工写入的笔记还留着正文那行。
- * 两份同时存在时 zk 取并集：只改 frontmatter 不会让旧标签失效，删掉的标签还能被 `--tag` 命中，
- * 人读正文却对不上。所以 lint 要报、`zk-kit tidy` 要能收掉。
+ * This is a second source of truth for frontmatter `tags` — since templates include `tags: []`,
+ * `zk-new` only writes frontmatter (see `placeTags` in `frontmatter.ts`), but older versions / manually
+ * written notes still keep the body line. When both exist zk takes the union: editing frontmatter alone
+ * doesn't invalidate old tags, deleted tags still match `--tag`, and the prose no longer matches what people read.
+ * So lint reports them and `zk-kit tidy` can remove them.
  *
- * 口径只写这一份：lint（只报告）与 tidy（默认预演、--fix 落盘）必须同一个判据，
- * 否则「体检说 3 篇」与「命令清 5 篇」会各说各话。
+ * This is the only definition: lint (report only) and tidy (dry run by default, --fix writes) must use the
+ * same criterion, or "lint says 3 notes" and "command cleaned 5 notes" will disagree.
  */
 import { fenceMask } from './fence.js';
 import { formatFlowList, parseFlowList, parseFrontmatter, setFrontmatter } from './frontmatter.js';
 /**
- * 整行只有 hashtag：`#a`、`#a #b`、`#中文-标签`。
- * 必须整行匹配 —— 正文句子里的 `#tag` 不是标签段，不能当可删目标。
- * 字符集与 zk 的 hashtag 解析一致（`\p{L}\p{N}_-`），别让「体检认得、zk 不认」。
+ * A whole line containing only hashtags: `#a`, `#a #b`, `#tag`.
+ * Must match the entire line — `#tag` inside prose is not a tag paragraph and is not removable.
+ * Character set matches zk's hashtag parsing (`\p{L}\p{N}_-`), so lint and zk agree.
  */
 const TAG_LINE = /^[ \t]*#[\p{L}\p{N}_-]+(?:[ \t]+#[\p{L}\p{N}_-]+)*[ \t]*\r?$/u;
 const TAG_TOKEN = /#([\p{L}\p{N}_-]+)/gu;
 /**
- * 找正文里的纯标签段。
+ * Find tag-only paragraphs in the body.
  *
- * 跳过三类位置：frontmatter、围栏代码块、以及正文第一行（无空格的 `#标题` 在 zk 眼里是
- * hashtag，但结构上它是 H1 —— 删掉等于删标题，宁可不碰）。
- * 连续多行标签算一段；空行分开的两行标签算两段（两段都删，空行一并收掉）。
+ * Skips three places: frontmatter, fenced code blocks, and the first content line of the body
+ * (a no-space `#Heading` looks like a hashtag to zk but is structurally an H1 — deleting it deletes the title,
+ * so leave it alone).
+ * Consecutive tag lines count as one paragraph; tag lines separated by blank lines count as two
+ * (both are deleted, and the blank line is collapsed too).
  */
 export function findTagParagraphs(content) {
     const text = String(content ?? '');
@@ -51,7 +54,7 @@ export function findTagParagraphs(content) {
             firstContent = false;
             continue;
         }
-        // 正文的第一处内容不碰：`#标题`（无空格）与标签行同形，结构上却是标题
+        // Do not touch the first content line: `#Heading` (no space) matches TAG_LINE but is structurally a heading
         if (firstContent) {
             firstContent = false;
             continue;
@@ -75,11 +78,11 @@ export function findTagParagraphs(content) {
     return out;
 }
 /**
- * 这篇笔记的正文标签能不能收：只有 frontmatter 有可解析的 `tags` 格才判定。
+ * Whether a note's body tags can be cleaned: only decided when frontmatter has a parseable `tags` field.
  *
- * `null` 有三种情况，含义都是「别动」：没有 `tags` 格（flat / 自定义模板，正文标签是
- * zk 唯一的索引来源）、`tags` 值不是 flow 列表（块式列表猜错一次就是写坏 frontmatter）、
- * 正文没有纯标签段。
+ * `null` has three cases, all meaning "do not touch": no `tags` field (flat / custom templates, where body
+ * tags are zk's only index source), `tags` is not a flow list (guessing a block list wrong corrupts frontmatter),
+ * or there are no tag-only paragraphs in the body.
  */
 export function tagCleanup(content) {
     const fields = parseFrontmatter(content).fields;
@@ -96,7 +99,7 @@ export function tagCleanup(content) {
     const drift = tags.filter((tag) => !known.has(tag));
     return { paragraphs, tags, frontmatterTags, drift, removable: drift.length === 0 };
 }
-/** 把标签并进 frontmatter 的 `tags` 格（保留已有顺序，新标签追加在后）；形状不认识时原样返回 */
+/** Merge tags into frontmatter's `tags` field (keep existing order, append new tags); return unchanged if shape is unknown */
 export function mergeTagsIntoFrontmatter(content, tags) {
     const fields = parseFrontmatter(content).fields;
     const existing = parseFlowList(fields.tags ?? '');
@@ -109,8 +112,9 @@ export function mergeTagsIntoFrontmatter(content, tags) {
     return setFrontmatter(content, { tags: formatFlowList(merged) });
 }
 /**
- * 删掉指定的标签段，并收掉段后紧跟的空行（否则正文与 `## Links` 之间会留双空行）。
- * 只动这些行：其余行原样拼回，frontmatter 与围栏代码块不会被重排。
+ * Delete the given tag paragraphs and collapse a blank line immediately after each (otherwise a double blank
+ * line remains between prose and `## Links`). Touches only these lines: everything else is rejoined unchanged,
+ * so frontmatter and fenced code blocks are never rearranged.
  */
 export function stripTagParagraphs(content, paragraphs) {
     if (!paragraphs.length)
@@ -129,7 +133,7 @@ export function stripTagParagraphs(content, paragraphs) {
             justRemoved = true;
             continue;
         }
-        // 段后空行：删段时一并收掉，保留原来那一个分隔空行（段前那个）
+        // Blank line after a removed paragraph: collapse it too, keeping the original separator (the one before)
         if (justRemoved && lines[i].trim() === '')
             continue;
         justRemoved = false;

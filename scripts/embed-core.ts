@@ -14,6 +14,14 @@ for (const dir of ['config', 'lib']) {
   })
 }
 fs.copyFileSync(path.join(coreDist, '..', 'LICENSE'), path.join(embedded, 'LICENSE'))
-for (const entry of ['exec', 'notebook', 'zk']) {
-  fs.writeFileSync(path.join(dist, 'lib', `${entry}.js`), `export * from '../zk-kit-core/lib/${entry}.js';\n`)
+// The public core exports cover exec/notebook/zk; additional internal modules are
+// deliberately tied to the pinned commit. Rewrite their development imports for the shipped bundle.
+for (const entry of fs.readdirSync(path.join(dist, 'lib'))) {
+  if (!entry.endsWith('.js')) continue
+  const file = path.join(dist, 'lib', entry)
+  const source = fs.readFileSync(file, 'utf8')
+  const embeddedSource = source
+    .replace(/(['"])zk-kit-core\/(exec|notebook|zk)\1/g, "'../zk-kit-core/lib/$2.js'")
+    .replaceAll('../../node_modules/zk-kit-core/dist/lib/', '../zk-kit-core/lib/')
+  if (source !== embeddedSource) fs.writeFileSync(file, embeddedSource)
 }

@@ -8,14 +8,14 @@ export const DEFAULT_RECALL_BUDGET = 500;
 export const MAX_RECALL_BUDGET = 5_000;
 export const DEFAULT_RECALL_LIMIT = 30;
 export const MAX_RECALL_LIMIT = 200;
-/** line 档的固定截断点：detail 取前 40 词（countWords 口径）。固定规则渲染，不按剩余预算切半句 */
+/** Fixed truncation point for line resolution: first 40 words of detail (countWords rule). Fixed rendering, never cut by remaining budget */
 export const MAX_LINE_WORDS = 40;
-/** 与 memory.ts 的 countWords 同一口径的 CJK 判定；不带 g flag，逐字 test 不会被 lastIndex 坑 */
+/** CJK detection matching countWords in memory.ts; no g flag so per-char test is not affected by lastIndex */
 const CJK_CHAR = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
 /**
- * 按 countWords 口径截前 max 词：CJK 2 字 1 词（逐字累加、ceil 进位），
- * 连续非 CJK 非空白算 1 词。超限就在那半个 CJK 字 / 那个词之前截断 ——
- * 截断点是固定的（MAX_LINE_WORDS），属于 line 档格式的一部分，不是按剩余预算切半句。
+ * Truncate to first max words by countWords: 2 CJK chars = 1 word (accumulate chars, ceil), contiguous non-CJK
+ * non-whitespace text = 1 word. Over limit truncates before that half CJK char / word —
+ * the cutoff is fixed (MAX_LINE_WORDS), part of line-resolution format, not cutting by remaining budget.
  */
 function truncateWords(text, max) {
     if (max <= 0)
@@ -46,15 +46,15 @@ function truncateWords(text, max) {
     }
     return text.slice(0, i).trimEnd();
 }
-/** 分组键：type 优先，其次首个标签，都没有归「未分类」。分组只决定装配的轮转顺序，组内保持检索顺序 */
+/** Group key: type first, then first tag, otherwise "Uncategorized". Grouping only affects round-robin order; within a group search order is preserved */
 function groupOf(n) {
     if (n.type)
         return n.type;
     if (n.tags.length)
         return '#' + n.tags[0];
-    return '未分类';
+    return 'Uncategorized';
 }
-/** 各轮转一次地取：预算不会被排在最前的那一类全吃掉 */
+/** Take one from each group in rotation: the first group cannot eat the whole budget */
 function roundRobin(notes) {
     const groups = new Map();
     for (const n of notes) {
@@ -78,17 +78,17 @@ function roundRobin(notes) {
     }
     return out;
 }
-/** 与 feature.ts 的 detailOf 同口径：15.6 先用 summary，空串再退回 snippet / lead（lead 实测就是 H1） */
+/** Same rule as detailOf in feature.ts: 15.6 prefers summary, falls back to snippet / lead when empty (lead is practically H1) */
 function detailOf(n) {
     return n.summary || (n.snippet && n.snippet !== n.lead ? n.snippet : (n.lead ?? ''));
 }
 function entryText(n, index) {
     const badges = [n.type, ...n.tags.map((t) => '#' + t)].filter(Boolean);
-    const meta = [n.absPath || n.path, `全文 ${n.words} 词`, ...badges].filter(Boolean).join(' · ');
+    const meta = [n.absPath || n.path, `${n.words} words total`, ...badges].filter(Boolean).join(' · ');
     const detail = detailOf(n);
     return `## ${index + 1}. ${n.title || n.path}\n${meta}${detail ? '\n\n' + detail : ''}`;
 }
-/** line 档（索引行）：`· 标题 — detail 前 40 词 · 绝对路径`。detail 与 entryText 同一份 detailOf 口径 */
+/** Line resolution (index line): `· Title — first 40 words of detail · absolute path`. detail uses same detailOf rule as entryText */
 function lineText(n) {
     const title = n.title || n.path;
     const detail = truncateWords(detailOf(n), MAX_LINE_WORDS);
@@ -97,13 +97,13 @@ function lineText(n) {
         : `· ${title} · ${n.absPath || n.path}`;
 }
 /**
- * 一次检索 + 内存装配。候选数由 opts.limit 决定（缺省 30），不再为装配多起一个 zk 进程；
- * 每条附 absPath，需要全文时仍由宿主原生 read 取。
+ * One search + in-memory assembly. Candidate count is opts.limit (default 30); no extra zk process for assembly;
+ * each note includes absPath, and full text is still read via the host's native read.
  */
 export async function assembleRecall(cfg, opts = {}, signal) {
     const budget = Math.min(MAX_RECALL_BUDGET, Math.max(1, Math.trunc(Number(opts.budget) || DEFAULT_RECALL_BUDGET)));
     const limit = Math.min(MAX_RECALL_LIMIT, Math.max(1, Math.trunc(Number(opts.limit) || DEFAULT_RECALL_LIMIT)));
-    // degrade 是装配档位，不是检索参数：别把它透传给 zk
+    // degrade is an assembly mode, not a search parameter: do not pass it through to zk
     const { fit: fitOpt, ...searchOpts } = opts;
     const degrade = fitOpt === 'degrade';
     const result = await searchNotesDetailed(cfg, {
@@ -113,15 +113,15 @@ export async function assembleRecall(cfg, opts = {}, signal) {
     }, signal);
     const items = [];
     const seen = new Set();
-    // R9：入口卡排在装配正文之前。`via: 'query'` 的条目指向的笔记可以不在本次结果里 ——
-    // 这是卢曼的索引方向（关键词 → 卡号），`via: 'result'` 那些已经在这段正文里，不重复占预算。
+    // R9: entry cards precede assembled text. `via: 'query'` notes may be outside current results —
+    // this is Luhmann's index direction (keyword → card number); `via: 'result'` ones are already in this text, no duplicate budget.
     const entryPoints = entryPointsOf(cfg, result.notes, { query: opts.query });
     let entryPointsInText = false;
     const entryLines = entryPoints.points.filter((p) => p.via === 'query')
-        .map((p) => `· ${p.entry} → ${p.resolved ? p.absPath : `[[${p.title}]]（用 zk_walk 走进去）`}`);
+        .map((p) => `· ${p.entry} → ${p.resolved ? p.absPath : `[[${p.title}]] (follow with zk_walk)`}`);
     let text = '';
     if (entryLines.length) {
-        const block = `入口（MEMORY 命中）：\n${entryLines.join('\n')}`;
+        const block = `Entry points (MEMORY matches):\n${entryLines.join('\n')}`;
         if (countWords(block) <= budget) {
             text = block;
             entryPointsInText = true;
@@ -147,12 +147,12 @@ export async function assembleRecall(cfg, opts = {}, signal) {
             continue;
         }
         const entry = entryText(n, index);
-        // 整条试算：分隔符也计入预算，且 countWords 的 CJK 边界让逐条累加不准，直接算整段最稳
+        // Try the whole block: separators count too, and countWords CJK boundaries make incremental sums inaccurate, so measure the full text
         const candidate = text ? text + '\n\n' + entry : entry;
         const words = countWords(candidate);
         if (words > budget) {
-            // degrade：detail 放不下先降 line 档再试一次；line 也放不下才记 over-budget。
-            // line 档不占 `## N.` 编号（索引行没有编号），编号仍只数 detail 档
+            // degrade: when detail does not fit, retry at line resolution; only mark over-budget if line does not fit either.
+            // line resolution takes no `## N.` number (index lines are unnumbered); numbers count detail entries only
             if (degrade) {
                 const lineCandidate = text ? text + '\n\n' + lineText(n) : lineText(n);
                 const lineWords = countWords(lineCandidate);
@@ -199,7 +199,7 @@ export async function assembleRecall(cfg, opts = {}, signal) {
         entryPointsInText,
         counterEntries: counters.entries,
         counterEntriesTruncated: counters.truncated,
-        // 新字段只在 degrade 模式出现：whole 模式保持旧返回形状，无损 JSON 与旧输出逐字节一致
+        // New field only appears in degrade mode: whole mode keeps old return shape, lossless JSON byte-identical to before
         ...(degrade ? { degraded } : {}),
     };
 }

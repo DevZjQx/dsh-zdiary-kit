@@ -25,14 +25,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { backlinksOf, GRAPH_BUDGET_NOTES, graphEdges, indexLagHint, localDate, MAX_SCAN, scanNotes, scanNotesWithFlag, outlinksOf, parseErrorWarnings, } from './zk.js';
-import { normalizeTitle, resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.js';
-import { fenceMask } from './fence.js';
+import { normalizeTitle, WIKI_LINK } from './wikilink.js';
+import { memoryLinkIssues } from '../zk-kit-core/lib/lint.js';
+export { memoryLinkIssues };
 import { emptyTemplateSlots } from './sections.js';
 import { tagCleanup } from './body-tags.js';
 import { parseFrontmatter } from './frontmatter.js';
-import { daysSinceDate, entryDate, isRetiredEntry, memoryFormatDebt, memoryOrderDebt, splitMemoryEntries } from './memory-format.js';
 import { AGENTS_TEMPLATE, AGENTS_TEMPLATE_FLAT, TEMPLATE_SENTINELS, TEMPLATE_VERSION, templateVersionOf, WORKFLOW_LEGACY_MARK_RE, WORKFLOW_SENTINELS, WORKFLOW_TEMPLATE, WORKFLOW_VERSION, workflowVersionOf, } from './agents-template.js';
 import { PERSONA_TEMPLATE_SENTINELS, PERSONA_TEMPLATE_VERSION } from './persona-template.js';
+import { TEMPLATE_SENTINELS as CORE_TEMPLATE_SENTINELS, WORKFLOW_SENTINELS as CORE_WORKFLOW_SENTINELS } from '../zk-kit-core/lib/agents-template.js';
+import { PERSONA_TEMPLATE_SENTINELS as CORE_PERSONA_SENTINELS } from '../zk-kit-core/lib/persona-template.js';
 import { timelineCounts, timelineIssues } from './timeline.js';
 import { isDayString } from './dates.js';
 import { similarKeyOf, similarScore, similarTags } from './similar.js';
@@ -135,130 +137,6 @@ export function similarTitles(notes, scanTruncated, max = MAX_ITEMS) {
     found.sort((a, b) => b.score - a.score || a.paths[0].localeCompare(b.paths[0]));
     const completeness = truncated ? 'partial' : 'complete';
     return { total: found.length, truncated, completeness, droppedGroups, items: found.slice(0, max) };
-}
-/** 注入的三份 meta 里只有 MEMORY / USER 会写来源链接；AGENTS 是规则，不查 */
-const MEMORY_LINK_FILES = ['MEMORY.md', 'USER.md'];
-/** 按列表条目切分（含缩进续行）：只有条目才谈得上「没附来源」 */
-function collapse(text, max = 100) {
-    const one = text.replace(/\s+/g, ' ').trim();
-    return one.length > max ? one.slice(0, max) + '…' : one;
-}
-/**
- * 记忆层体检：MEMORY.md / USER.md 里的 `[[来源]]` 是否还指向活笔记。
- *
- * 为什么必须有这一项：supersede 只重写 `zk graph` 里的入链，而 meta 文件被 `excludedNames`
- * 排除在图外 —— MEMORY.md 里的链接不会跟着搬，broken-links 也看不见它。记忆说 X、库里 X 已废弃，
- * 这是记忆层与事实层脱节最典型的一种。
- *
- * 纯机械解析：路径优先（原路径 → 加 .md → archive/ 下同名），退而按标题/文件名匹配**活笔记**；
- * 归档标题不反查 —— 归档默认不进检索，这里再造一套索引就成了第二真相。「语义重复」也不查。
- */
-export function memoryLinkIssues(cfg, notes, opts = {}) {
-    const max = opts.max ?? MAX_ITEMS;
-    const staleDays = Math.min(3650, Math.max(1, Math.trunc(opts.staleDays ?? 90)));
-    const now = opts.now ?? new Date();
-    const index = wikiIndex(notes);
-    const items = [];
-    const staleItems = [];
-    const seen = new Set();
-    let files = 0;
-    let links = 0;
-    let unlinked = 0;
-    let undated = 0;
-    let outOfOrder = 0;
-    let newestAt = 0;
-    let oldestTies = 0;
-    let oldestDate = '';
-    let retired = 0;
-    let retiredBroken = 0;
-    let staleTotal = 0;
-    for (const name of MEMORY_LINK_FILES) {
-        let body = '';
-        try {
-            body = fs.readFileSync(path.join(cfg.notebook, name), 'utf8');
-        }
-        catch {
-            continue;
-        }
-        files += 1;
-        const lines = body.split('\n');
-        const fenced = fenceMask(lines);
-        for (let i = 0; i < lines.length; i++) {
-            // 代码块里的 `[[…]]` 是示例，不是来源链接
-            if (fenced[i])
-                continue;
-            const line = lines[i] ?? '';
-            for (const match of line.matchAll(WIKI_LINK)) {
-                links += 1;
-                const target = String(match[1] ?? '').trim();
-                // `[[   ]]` 这种空目标不是链接，也不该算「失效」：解析器对它返回 missing
-                if (!target)
-                    continue;
-                const resolved = resolveWikiTarget(cfg, target, index, opts.completeness);
-                // 显式写 archive/ 路径的链接是有意引用旧结论（supersede 重写入链就是这个形状），不算漂移；
-                // 扫描不完整时 unknown 也不是「断链」—— 不能拿没扫全的索引报失效
-                if (resolved.status === 'live' || resolved.status === 'unknown' || resolved.explicit)
-                    continue;
-                const issue = { reason: resolved.status === 'archived' ? 'superseded' : 'missing', path: resolved.path };
-                const key = `${name}\u0000${target}`;
-                if (seen.has(key))
-                    continue;
-                seen.add(key);
-                items.push({ source: name, entry: collapse(line), link: target, reason: issue.reason, path: issue.path });
-            }
-        }
-        // 只对 MEMORY.md 数「没附来源 / 没日期 / 退役 / 陈旧」：USER.md 是偏好清单，大多数条目本来就没有来源
-        if (name === 'MEMORY.md') {
-            // 日期 / 来源缺口取唯一口径 memoryFormatDebt（退役条目不算、`[[   ]]` 不算来源），
-            // 注入提示与记忆页用的也是它 —— 同一个「N 条没来源」不许在三处给出三个数。
-            const debt = memoryFormatDebt(body);
-            undated = debt.undated;
-            unlinked = debt.unlinked;
-            // 位置债也取唯一口径：注入提示、记忆页、zk_context 与这里是同一个数
-            const order = memoryOrderDebt(body);
-            outOfOrder = order.outOfOrder;
-            newestAt = order.newestAt;
-            oldestTies = order.oldestTies;
-            oldestDate = order.oldestDate;
-            for (const entry of splitMemoryEntries(body)) {
-                const first = entry.split('\n', 1)[0] ?? '';
-                // 退役行：磁盘保留、注入省略，只核对它指向的新结论是否还活着
-                if (isRetiredEntry(entry)) {
-                    retired += 1;
-                    const next = /→\s*\[\[([^\]|#]+)/.exec(entry);
-                    const resolved = next ? resolveWikiTarget(cfg, String(next[1] ?? '').trim(), index, opts.completeness) : null;
-                    if (!resolved || resolved.status === 'missing' || resolved.status === 'archived')
-                        retiredBroken += 1;
-                    continue;
-                }
-                // 日期要真校验：`2026-99-99` 既不算「有日期」，也不该在陈旧里报一次
-                const date = entryDate(entry);
-                if (!date)
-                    continue;
-                const age = daysSinceDate(date, now);
-                if (age !== null && age > staleDays) {
-                    staleTotal += 1;
-                    if (staleItems.length < max)
-                        staleItems.push({ entry: collapse(first), date, age });
-                }
-            }
-        }
-    }
-    return {
-        files,
-        links,
-        total: items.length,
-        unlinked,
-        undated,
-        outOfOrder,
-        newestAt,
-        oldestTies,
-        oldestDate,
-        retired,
-        retiredBroken,
-        stale: { total: staleTotal, staleDays, items: staleItems },
-        items: items.slice(0, max),
-    };
 }
 /**
  * 一行「记忆链接」摘要：`zk-kit lint` 与 `zk_lint` 共用，免得两处各写一遍文案、
@@ -680,7 +558,7 @@ export function personaStatus(cfg) {
             });
         }
         else {
-            const mismatch = sentinelIssue(body, PERSONA_TEMPLATE_SENTINELS[f.name]?.[version]);
+            const mismatch = (sentinelIssue(body, CORE_PERSONA_SENTINELS[f.name]?.[version]) === null ? null : sentinelIssue(body, PERSONA_TEMPLATE_SENTINELS[f.name]?.[version]));
             if (mismatch) {
                 items.push({ file: f.name, kind: 'mismatch', detail: `标记是 v${version}，但正文${mismatch}` });
             }
@@ -748,7 +626,7 @@ export function templateStatus(cfg) {
     }
     const version = templateVersionOf(body);
     const mismatchDetail = version === TEMPLATE_VERSION
-        ? sentinelIssue(body, TEMPLATE_SENTINELS[TEMPLATE_VERSION])
+        ? (sentinelIssue(body, CORE_TEMPLATE_SENTINELS[TEMPLATE_VERSION]) === null ? null : sentinelIssue(body, TEMPLATE_SENTINELS[TEMPLATE_VERSION]))
         : null;
     const stale = version !== TEMPLATE_VERSION || mismatchDetail !== null;
     const base = { present: true, version, current: TEMPLATE_VERSION, stale, workflow };
@@ -776,7 +654,7 @@ export function workflowStatus(cfg) {
     }
     const version = workflowVersionOf(body);
     const mismatchDetail = version === WORKFLOW_VERSION
-        ? sentinelIssue(body, WORKFLOW_SENTINELS[WORKFLOW_VERSION])
+        ? (sentinelIssue(body, CORE_WORKFLOW_SENTINELS[WORKFLOW_VERSION]) === null ? null : sentinelIssue(body, WORKFLOW_SENTINELS[WORKFLOW_VERSION]))
         : null;
     const stale = version !== WORKFLOW_VERSION || mismatchDetail !== null;
     const base = { present: true, version, current: WORKFLOW_VERSION, stale };

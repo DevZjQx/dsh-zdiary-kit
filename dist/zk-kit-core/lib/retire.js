@@ -1,11 +1,11 @@
 /**
- * `zk_dream` 的 MEMORY 退役候选。
- * 规则只做机械判断，不判断「这条还有没有用」（那是 agent 的语义活）：
- *   · 有日期且超过 STALE_DAYS → stale；
- *   · 条目里的 `[[来源]]` 指向归档 / 不存在 → source-superseded / source-missing；
- *   · 显式写 `archive/` 的链接是有意引用旧结论（与 lint 同口径），不算来源断了；
- *   · 无日期、无链接的不算候选（它们已经由 lint 的 undated / unlinked 报告）；
- *   · 召回信号开启且 30 天内被召回过的条目受保护（RECALL_PROTECT_DAYS）。
+ * MEMORY retirement candidates for `zk_dream`.
+ * Rules are mechanical only and do not judge whether an entry is still useful (that is the agent's job):
+ *   · Dated and older than STALE_DAYS → stale;
+ *   · Entry's `[[source]]` points to archived / missing → source-superseded / source-missing;
+ *   · Explicit `archive/` links are intentional references to old conclusions (same rule as lint), not broken sources;
+ *   · Entries without dates or links are not candidates (already reported by lint's undated / unlinked checks);
+ *   · When recall signal is enabled, entries recalled within 30 days are protected (RECALL_PROTECT_DAYS).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,14 +13,14 @@ import { withoutFences } from './fence.js';
 import { daysSinceDate, entryDate, isRetiredEntry, splitMemoryEntries } from './memory-format.js';
 import { resolveWikiTarget, WIKI_LINK, wikiIndex } from './wikilink.js';
 import { lastRecallOf, RECALL_PROTECT_DAYS } from './recall-signal.js';
-/** 超过多少天没复核算「可考虑退役」（只做机械年龄判断） */
+/** Days without review before a candidate is eligible for retirement (mechanical age only) */
 export const STALE_DAYS = 90;
-/** 退役候选最多回几条：给材料，不是给清理清单 */
+/** Max retirement candidates returned: material for review, not a cleanup list */
 export const MAX_RETIRE = 10;
 /**
- * 条目里的 `[[来源]]` 目标（去围栏、去空目标、去重）。
- * MEMORY 条目切分与链接解析只在这里一份口径 —— 退役候选、依据回对与 utility 报告共用，
- * 免得同一份 MEMORY 在两处解出不同的来源集合。
+ * `[[source]]` targets in an entry (fences removed, empty targets dropped, deduplicated).
+ * MEMORY entry splitting and link resolution share this one definition — retirement candidates, evidence
+ * lookup, and utility reports all use it, so the same MEMORY never yields different source sets.
  */
 export function sourceTargetsOf(entry) {
     const out = [];
@@ -32,8 +32,8 @@ export function sourceTargetsOf(entry) {
     return out;
 }
 /**
- * 条目首行摘要（最多 100 字）：去掉列表符号、压空白。
- * retireCandidates / dream.evidence / zk_memory_report 的 `entries[].entry` 同这一份口径。
+ * Entry first-line summary (up to 100 characters): strip list markers, collapse whitespace.
+ * retireCandidates / dream.evidence / zk_memory_report `entries[].entry` share this definition.
  */
 export function retireEntrySummary(entry) {
     const summary = (entry.split('\n', 1)[0] ?? '')
@@ -43,8 +43,9 @@ export function retireEntrySummary(entry) {
     return summary.length > 100 ? summary.slice(0, 100) + '…' : summary;
 }
 /**
- * 退役候选：只做机械规则，不判断「这条还有没有用」。
- * 扫描不完整时只根据已核实的来源或条目年龄给出候选：未解析的目标不是「来源断了」。
+ * Retirement candidates: mechanical rules only, no judgment about usefulness.
+ * When the scan is incomplete, candidates come only from verified sources or entry age: an unresolved target
+ * is not a "broken source".
  */
 export function retireCandidatesOf(cfg, notes, now, signal, completeness = 'complete') {
     let body = '';
@@ -60,7 +61,7 @@ export function retireCandidatesOf(cfg, notes, now, signal, completeness = 'comp
     for (const entry of splitMemoryEntries(body)) {
         if (isRetiredEntry(entry))
             continue;
-        // 15.2：近期被召回过的条目不算退役候选 —— 门控要看得见「其实一直被用到」
+        // 15.2: recently recalled entries are not retirement candidates — gating must see "it is actually used"
         const last = lastRecallOf(signal, entry);
         if (last && (daysSinceDate(last, now) ?? Infinity) <= RECALL_PROTECT_DAYS)
             continue;
@@ -69,8 +70,8 @@ export function retireCandidatesOf(cfg, notes, now, signal, completeness = 'comp
         let reason = null;
         for (const target of sourceTargetsOf(entry)) {
             const hit = resolveWikiTarget(cfg, target, index, completeness);
-            // 显式写 archive/ 的链接是有意引用（supersede 就是这样重写入链的）：与 lint 一个口径，不算来源断了；
-            // 索引没扫全时 unknown 也不能当「断了」—— 否则会给出误导性的退役候选
+            // Explicit archive/ links are intentional references (supersede rewrites links this way): same rule as lint, not broken;
+            // When the index scan is incomplete, unknown must not count as broken — otherwise candidates would mislead
             if (hit.status === 'live' || hit.status === 'unknown' || hit.explicit)
                 continue;
             reason = hit.status === 'archived' ? 'source-superseded' : 'source-missing';
@@ -86,7 +87,7 @@ export function retireCandidatesOf(cfg, notes, now, signal, completeness = 'comp
         seen.add(one);
         out.push({ entry: one, date, age, reason });
     }
-    // 越旧越靠前；无日期（-1）的排在最后（不假装它们更旧）
+    // Oldest first; undated (-1) sort last (do not pretend they are older)
     out.sort((a, b) => b.age - a.age || a.entry.localeCompare(b.entry));
     return out.slice(0, MAX_RETIRE);
 }

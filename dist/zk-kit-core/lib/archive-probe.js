@@ -1,46 +1,48 @@
 /**
- * 死胡同探针：检索命中一篇活笔记时，顺手看归档里有没有**同一条结论**的废弃版本，带出废弃原因。
+ * Dead-end probe: when search hits a live note, also check whether the archive holds a **superseded version of
+ * the same conclusion**, and surface the retirement reason.
  *
- * 为什么需要：`supersede` 的旧结论被 `excludedNames` 排除出检索，
- * 只有 `zk_new` 写同名时才提示一次。于是 agent 在读 / 想的阶段看不到「这条路试过、为什么废」，
- * 只能重新踩一遍 —— 而按 HackerNoon 那条分工，死胡同复现正是最该省掉的工。
- * 这不是「不查全」的谦逊，是主动隐藏反例。
+ * Why needed: `supersede`d old conclusions are excluded from search via `excludedNames`, and were only
+ * mentioned once when `zk_new` wrote the same name. So agents could not see "this path was tried and failed"
+ * while reading / thinking, and had to walk into the same dead end again — exactly the work division from
+ * HackerNoon says to avoid. This is not modesty about incomplete search; it is actively hiding counterexamples.
  *
- * 成本口径：**零子进程、零 zk 调用**。只读 `archive/` 下的文件（归档只放 supersede 搬进去的旧结论），
- * 按标题相似度（`lib/similar.ts` 的同一份口径）与本次命中对照。扫描量有硬顶，触顶显式报。
+ * Cost: **zero child processes, zero zk calls**. Reads only files under `archive/` (which only holds old
+ * conclusions moved there by supersede), comparing titles by similarity (same rules as `lib/similar.ts`).
+ * Scan count has a hard cap; hitting it is reported explicitly.
  *
- * 边界：不判断「是不是同一个错误」（那是 agent 的活），只做机械标题比对；
- * 不改默认结果集、不改 `completeness` 口径 —— 它是一条提示，不是第二份结果列表。
+ * Boundaries: does not judge "is it the same mistake" (that is the agent's job), only mechanical title
+ * comparison; does not change default results or `completeness` — it is a hint, not a second result list.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseFrontmatter } from './frontmatter.js';
 import { similarKeyOf, similarScore } from './similar.js';
-/** 一次最多回几条：这是提醒，不是结果列表 */
+/** Max entries returned per run: this is a hint, not a result list */
 export const MAX_COUNTER_ENTRIES = 3;
-/** 归档最多扫多少篇（触顶置 truncated，不静默少看） */
+/** Max archived notes scanned (sets truncated instead of silently under-scanning) */
 export const MAX_ARCHIVE_SCAN = 2_000;
-/** 最多拿多少条本次命中当对照（结果列表可以很长，探针只取前 N 条：这是提示，不是全量比对） */
+/** Max current hits used as probes (results may be long; the probe takes first N: a hint, not full comparison) */
 export const MAX_COUNTER_PROBES = 50;
 /**
- * 人话版（工具 render 与 `zk-kit search` 共用一份措辞，免得两处写法分叉）。
- * `zeroHit` = 本次一条活笔记都没命中：要说清「没有」不等于「从来没有」。
+ * Human-readable text (shared by tool render and `zk-kit search` so wording never diverges).
+ * `zeroHit` = no live notes matched this search: make clear "none" does not mean "never existed".
  */
 export function describeCounterEntries(counters, opts = {}) {
-    const tail = counters.truncated ? '\n（归档超过扫描上限：只看了一部分，没看全 ≠ 没有）' : '';
+    const tail = counters.truncated ? '\n(archive exceeded the scan limit: only part was checked; not seeing all != none)' : '';
     if (!counters.entries.length)
         return tail.trim() ? tail : '';
     const head = opts.zeroHit
-        ? '⚠️ 没有活笔记命中，但归档里有同名旧结论（先看废弃原因，别重新提出来）：'
-        : '⚠️ 归档里有同名旧结论（先看废弃原因，别重新提出来）：';
+        ? '⚠️ No live notes matched, but the archive holds old conclusions with the same title (check the retirement reason before proposing again):'
+        : '⚠️ The archive holds old conclusions with the same title (check the retirement reason before proposing again):';
     const lines = counters.entries.map((e) => {
-        const why = e.reason ? `废弃原因：${e.reason}` : '没有记录废弃原因';
-        const by = e.supersededBy ? ` · 已被 ${e.supersededBy} 取代` : '';
-        return `· ${e.title}（${e.path}，相似度 ${e.score}）—— ${why}${by}\n  全文：${e.absPath}`;
+        const why = e.reason ? `Retired because: ${e.reason}` : 'No retirement reason recorded';
+        const by = e.supersededBy ? ` · superseded by ${e.supersededBy}` : '';
+        return `· ${e.title} (${e.path}, similarity ${e.score}) — ${why}${by}\n  Full text: ${e.absPath}`;
     });
     return head + '\n' + lines.join('\n') + tail;
 }
-/** 递归列出归档里的 markdown（不用 readdirSync 的 recursive，老 Node 上没有） */
+/** Recursively list markdown in the archive (without readdirSync recursive, unavailable on older Node) */
 function listArchived(root, limit) {
     const files = [];
     const stack = [root];
@@ -91,19 +93,19 @@ function readArchived(cfg, abs) {
     };
 }
 /**
- * 归档里与本次检索「同一条结论」的废弃版本。
+ * Superseded versions in the archive matching the same conclusion as this search.
  *
- * 对照对象：
- *   · 有命中 → 逐条比较命中笔记的标题（「这条结论以前被废过吗」）；
- *   · 0 命中且给了 query → 把查询词当标题比（「库里没有」不等于「从来没出现过」）。
- * 0 命中时不比较查询词以外的东西：查询词做标题比对噪声大，所以只在这一种情况下开。
+ * Comparison targets:
+ *   · Hits present → compare each hit note's title ("was this conclusion retired before?");
+ *   · Zero hits with a query → compare the query string as a title ("not in the library" != "never existed").
+ * With zero hits only the query is compared: query-as-title matching is noisy, so enable it only in that case.
  */
 export function archivedCounterparts(cfg, notes, opts = {}) {
     const empty = { entries: [], scanned: 0, truncated: false };
     const root = path.join(cfg.notebook, cfg.archiveDir);
     if (!fs.existsSync(root))
         return empty;
-    // 对照项：命中笔记的标题；0 命中时退回查询词
+    // Comparison targets: hit note titles; fall back to query string when zero hits
     const probes = [];
     if (notes.length === 0) {
         const query = String(opts.query ?? '').trim();

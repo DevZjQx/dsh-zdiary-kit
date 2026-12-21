@@ -1,16 +1,17 @@
 /**
- * 配置：默认值 + 白名单 + 归一化（宿主、设置页、CLI 三处共用这一份）。
+ * Config: defaults + whitelist + normalization (shared by host, settings page, and CLI).
  *
- * 只有一个配置文件：~/.dsh/zdiary/zdiary.config.json。
- * 设置页通过 keys 白名单合并 —— 加字段只改这里，不存在第二处。
+ * There is only one config file: ~/.dsh/zdiary/zdiary.config.json.
+ * The settings page merges through a keys whitelist — adding a field only changes here, nowhere else.
  *
- * 多笔记本：`notebooks` 是「名字 → {path, structure}」，`active` 是当前那个的名字。
- * 路径与结构都是**笔记本自己的属性**，跟着条目落盘；派生值只有两个，都不落盘、都不可写：
- *   · `notebook` = notebooks[active].path 解析后的绝对路径；
- *   · `structure` = notebooks[active].structure（当前笔记本的结构模式）。
- * 磁盘上笔记本只有一个真相，就是 notebooks + active —— 没有第二个能盖过它的键。
- * 老配置只有 `notebook`（或 structure 是全局键）：读进来一次性迁进 `notebooks.default`，
- * 之后就不再有双向合并 —— notebooks 存在时，散落的 `notebook` 顶层键只当没看见。
+ * Multiple notebooks: `notebooks` maps "name → {path, structure}", `active` names the current one.
+ * Path and structure are **properties of each notebook** and are persisted with the entry; only two derived
+ * values exist and neither is persisted or writable:
+ *   · `notebook` = resolved absolute path of notebooks[active].path;
+ *   · `structure` = notebooks[active].structure (the current notebook's structure mode).
+ * On disk the only truth is notebooks + active — no second key can override it.
+ * Legacy configs with only `notebook` (or global structure) are migrated once into `notebooks.default`;
+ * afterward there is no bidirectional merge — when notebooks exists, stranded top-level `notebook` is ignored.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,20 +19,20 @@ import { CFG_FILE, CFG_LOCK, defaultNotebook, expandHome, processWorkspace, reso
 import { fileStamp } from '../lib/file-stamp.js';
 import { withFileLockSync } from '../lib/lock.js';
 import { readJson, writeJson } from '../lib/json-file.js';
-/** 默认笔记本的名字（老配置迁移过来的那个也叫这个） */
+/** Default notebook name (migrated legacy configs also use this) */
 export const DEFAULT_NOTEBOOK_NAME = 'default';
-/** 笔记本名：只接受文件名友好的字符，1-32 个 */
+/** Notebook name: filename-friendly characters only, 1-32 of them */
 const NOTEBOOK_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
-/** 上限 50 个：再多就是填错了，别让配置无限长 */
+/** Max 50: more is a mistake, and config should not grow without bound */
 const MAX_NOTEBOOKS = 50;
-/** 落盘与 patch 里的派生键：notebook 纯派生、structure 有专门语义、notebooks 整体替换 —— 都不走通用合并 */
+/** Derived keys on disk and in patches: notebook is pure derived, structure has special semantics, notebooks replaces wholesale — none use generic merge */
 const DERIVED_KEYS = new Set(['notebook', 'structure', 'notebooks']);
-/** 名字合法吗（add / use 前先问，别让非法键进 JSON） */
+/** Whether a name is valid (ask before add / use so invalid keys never enter JSON) */
 export function isNotebookName(name) {
     return NOTEBOOK_NAME_RE.test(String(name ?? '').trim());
 }
 export const DEFAULTS = {
-    // 两个派生值：normalizeConfig 算出来，这里只是占位（不参与落盘，也不单独使用）
+    // Two derived values: computed by normalizeConfig; these are placeholders only (not persisted, not used alone)
     notebook: '',
     notebooks: { [DEFAULT_NOTEBOOK_NAME]: { path: '', structure: 'flat' } },
     active: DEFAULT_NOTEBOOK_NAME,
@@ -53,7 +54,7 @@ export const DEFAULTS = {
 };
 export const CONFIG_KEYS = Object.keys(DEFAULTS);
 const clamp = (n, min, max, fallback) => Number.isFinite(n) ? Math.min(max, Math.max(min, Math.trunc(n))) : fallback;
-/** 子目录只接受相对路径（防止 `/` 或 `../` 把笔记写到笔记本外面） */
+/** Subdirectories accept relative paths only (prevents `/` or `../` writing notes outside the notebook) */
 function relativeDir(raw, fallback) {
     const s = String(raw ?? '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
     if (!s)
@@ -75,11 +76,11 @@ function tags(raw) {
     }
     return out;
 }
-/** 结构值：只认 flat / layered，其它一律退回 fallback（structure=xyz → flat，回显里会点名） */
+/** Structure value: only flat / layered accepted; anything else falls back (structure=xyz → flat, echoed in output) */
 function structureOf(raw, fallback) {
     return raw === 'layered' ? 'layered' : raw === 'flat' ? 'flat' : fallback;
 }
-/** 一条笔记本记录：新写法 {path, structure}，老写法裸路径字符串也认（structure 继承 fallback） */
+/** One notebook record: new form {path, structure}; legacy bare path string accepted (structure inherits fallback) */
 function entryOf(value, fallback) {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
         const v = value;
@@ -88,8 +89,8 @@ function entryOf(value, fallback) {
     return { path: String(value ?? '').trim(), structure: fallback };
 }
 /**
- * 名字 → 记录；非法名字与非法值直接丢掉（不 throw）。
- * 条目没写 structure 时沿用同名旧记录的，再退 base —— 整体替换时不悄悄改别人的结构。
+ * Name → record; invalid names and values are dropped (no throw).
+ * When an entry omits structure, reuse the same-named previous record, then fall back to base — wholesale replacement never silently changes others' structure.
  */
 function notebookEntries(raw, prev, base) {
     const out = {};
@@ -105,24 +106,24 @@ function notebookEntries(raw, prev, base) {
     }
     return out;
 }
-/** 笔记本路径：空 = 工作区里的默认位置；相对路径按工作区解析（不是进程 cwd） */
+/** Notebook path: empty = workspace default; relative paths resolve against workspace (not process cwd) */
 function notebookPath(raw, workspace) {
     const s = String(raw ?? '').trim();
     return s ? resolveInWorkspace(expandHome(s), workspace) : defaultNotebook(workspace);
 }
 /**
- * 任意输入 → 合法 Config（永不 throw：设置页传垃圾也只落一个安全值）。
+ * Any input → valid Config (never throws: garbage from settings just produces a safe value).
  *
- * workspace 决定「空路径 / 相对路径」落在哪：工具调用传会话 cwd，其余情况默认进程工作区。
- * 显式写死的绝对路径不受它影响 —— 显式配置优先。
+ * workspace decides where empty / relative paths land: tool calls pass session cwd; otherwise process workspace.
+ * Explicit absolute paths are unaffected — explicit config wins.
  */
 export function normalizeConfig(raw, workspace = processWorkspace()) {
     const src = (raw && typeof raw === 'object' ? raw : {});
-    // 老配置里的全局 structure：只当「条目缺省」的 fallback 用；条目自己的 structure 优先
+    // Global structure in legacy config: only used as fallback for entries missing structure; entry's own wins
     const base = structureOf(src.structure, 'flat');
     let notebooks = notebookEntries(src.notebooks, {}, base);
-    // 老配置只有 notebook：读进来就是 notebooks.default 的路径（一次性迁移）。
-    // notebooks 已存在时顶层 notebook 是历史残留 —— 一个字都不听它（磁盘上笔记本只有一个真相）。
+    // Legacy config with only notebook: read as notebooks.default path (one-time migration).
+    // When notebooks exists, top-level notebook is historical residue — ignore it entirely (one truth on disk).
     if (Object.keys(notebooks).length === 0) {
         notebooks = { [DEFAULT_NOTEBOOK_NAME]: entryOf(String(src.notebook ?? ''), base) };
     }
@@ -131,8 +132,8 @@ export function normalizeConfig(raw, workspace = processWorkspace()) {
         ? activeRaw
         : DEFAULT_NOTEBOOK_NAME in notebooks ? DEFAULT_NOTEBOOK_NAME : (Object.keys(notebooks)[0] ?? DEFAULT_NOTEBOOK_NAME);
     const entry = notebooks[active] ?? { path: '', structure: 'flat' };
-    // 空 / null / 非数字退回默认值；0 是合法值（= 永不建全图），别把「没填」当成 0
-    // 上限卡在 MAX_SCAN（10 000）：篇数最多也就数到这么多，再高的预算等于「永远建全图」
+    // Empty / null / non-numeric falls back to default; 0 is valid (= never build full graph), do not treat "unset" as 0
+    // Cap at MAX_SCAN (10,000): note count cannot exceed that, so higher budgets mean "always build full graph"
     const graphBudgetRaw = src.graphBudgetNotes;
     const graphBudgetNotes = graphBudgetRaw === null || graphBudgetRaw === undefined || String(graphBudgetRaw).trim() === ''
         ? DEFAULTS.graphBudgetNotes
@@ -147,11 +148,11 @@ export function normalizeConfig(raw, workspace = processWorkspace()) {
         dailyGroup: /^[A-Za-z0-9_-]{1,32}$/.test(String(src.dailyGroup ?? '')) ? String(src.dailyGroup) : DEFAULTS.dailyGroup,
         defaultTags: tags(src.defaultTags),
         maxReadChars: clamp(Number(src.maxReadChars), 1000, 200_000, DEFAULTS.maxReadChars),
-        // 只认 true / "true"（设置页与 CLI 传字符串）：1 / "yes" / "false" 一律当未启用，
-        // 免得拼错一个值就静默把别名注册成工具
+        // Only true / "true" accepted (settings and CLI pass strings): 1 / "yes" / "false" all mean disabled,
+        // so a typo never silently registers aliases as tools
         aliasTools: src.aliasTools === true || src.aliasTools === 'true',
         skillFirst: src.skillFirst === true || src.skillFirst === 'true',
-        // 同一个口径：只认 true / "true"，拼错的值静默当未启用（sidecar 默认绝不落盘）
+        // Same rule: only true / "true"; typos silently mean disabled (sidecar never persists by default)
         recallSignal: src.recallSignal === true || src.recallSignal === 'true',
         memoryBudgetWords: clamp(Number(src.memoryBudgetWords), 50, 2000, DEFAULTS.memoryBudgetWords),
         personaBudgetWords: clamp(Number(src.personaBudgetWords), 50, 800, DEFAULTS.personaBudgetWords),
@@ -160,13 +161,13 @@ export function normalizeConfig(raw, workspace = processWorkspace()) {
         zkVersion: /^\d+\.\d+\.\d+$/.test(String(src.zkVersion ?? '').trim().replace(/^v/i, ''))
             ? String(src.zkVersion).trim().replace(/^v/i, '')
             : DEFAULTS.zkVersion,
-        // zk 可执行文件是整台机器共享的，不跟着会话工作区漂 —— 相对路径按进程工作区解析
+        // The zk executable is machine-wide and does not follow session workspace — relative paths resolve against process workspace
         zkPath: String(src.zkPath ?? '').trim()
             ? resolveInWorkspace(expandHome(String(src.zkPath).trim()), processWorkspace())
             : '',
     };
 }
-/** 所有已配置笔记本，保持配置里的顺序；路径规则与 cfg.notebook 一致 */
+/** All configured notebooks in config order; path rules match cfg.notebook */
 export function notebookInfos(cfg, workspace = processWorkspace()) {
     return Object.entries(cfg.notebooks).map(([name, entry]) => ({
         name,
@@ -175,7 +176,7 @@ export function notebookInfos(cfg, workspace = processWorkspace()) {
         active: name === cfg.active,
     }));
 }
-/** 落盘用：去掉派生的 notebook / structure（磁盘上只有 notebooks + active 这一个真相） */
+/** For disk: strip derived notebook / structure (on disk the only truth is notebooks + active) */
 function toDisk(cfg) {
     const out = { ...cfg };
     delete out.notebook;
@@ -183,14 +184,14 @@ function toDisk(cfg) {
     return out;
 }
 /**
- * 配置读缓存：宿主每个 step 都会求值一次记忆注入，没有这层就是每步 readFileSync + JSON.parse。
- * 失效靠文件指纹（mtime/size/ino），不是超时 —— 手改配置、设置页保存、写回迁移都能立刻生效。
- * 带上 workspace：同一份配置在不同工作区解析出的笔记本绝对路径不同。
+ * Config read cache: the host evaluates memory injection every step; without this it is readFileSync + JSON.parse per step.
+ * Invalidated by file fingerprint (mtime/size/ino), not timeouts — manual edits, settings saves, and migration writes take effect immediately.
+ * Includes workspace: the same config resolves to different notebook absolute paths in different workspaces.
  */
 let configCache = null;
 /**
- * 读配置（每次现读，除非文件没变：设置页保存后工具下一句就看到新值）。
- * workspace 只在解析「空 / 相对」笔记本路径时用到：工具传会话 cwd，其余情况用进程工作区。
+ * Read config (fresh each time unless the file is unchanged: after settings save, the next tool call sees new values).
+ * workspace is only used to resolve empty / relative notebook paths: tool calls pass session cwd, otherwise process workspace.
  */
 export function config(workspace = processWorkspace()) {
     const stamp = fileStamp(CFG_FILE);
@@ -199,8 +200,8 @@ export function config(workspace = processWorkspace()) {
     }
     const raw = readJson(CFG_FILE, {});
     const next = normalizeConfig(raw, workspace);
-    // 一次性迁移：老形状（没有 notebooks / 顶层还留着 notebook 或 structure / 条目还是裸字符串）
-    // 读进来就写回新形状。这样以后翻默认值时，老 vault 的配置里已经有确定值。
+    // One-time migration: legacy shape (no notebooks / top-level notebook or structure still present / entries are bare strings)
+    // is written back in the new shape on read, so future default changes find explicit values in old vaults.
     const legacy = !('notebooks' in raw)
         || ('structure' in raw)
         || ('notebook' in raw)
@@ -211,16 +212,16 @@ export function config(workspace = processWorkspace()) {
             writeJson(CFG_FILE, toDisk(next));
         }
         catch {
-            writable = false; /* 只读环境：下次再补 */
+            writable = false; /* read-only environment: retry next time */
         }
     }
-    // 写回失败就不缓存：下次还得再试一次迁移（改了权限要能自愈）
+    // Do not cache if write-back failed: retry migration next time (self-heal after permission change)
     configCache = writable ? { stamp: fileStamp(CFG_FILE), workspace, value: next } : null;
     return next;
 }
 /**
- * 切到某个笔记本（只看不改：不动磁盘、不改配置）。
- * 名字不在 notebooks 里就按空路径算（= 工作区默认位置），调用方自己先校验。
+ * Switch to a notebook (view only: no disk or config changes).
+ * A name not in notebooks is treated as empty path (= workspace default); callers validate first.
  */
 export function selectNotebook(cfg, name, workspace = processWorkspace()) {
     const notebooks = { ...cfg.notebooks };
@@ -229,23 +230,23 @@ export function selectNotebook(cfg, name, workspace = processWorkspace()) {
     return normalizeConfig({ ...toDisk(cfg), notebooks, active: name }, workspace);
 }
 /**
- * 合并写入（只写白名单键），返回归一化后的完整配置。
+ * Merge-write (whitelisted keys only) and return the normalized full config.
  *
- * 三个派生键各有专门语义，不走通用合并：
- *   · `notebooks`：**整体替换**（删掉某个笔记本就是传回不含它的完整 map）。
- *     同时给了别的派生键也以它为准 —— 设置页整份发回来时那些是上一次的旧值。
- *   · `structure`：只在没给 notebooks 时生效，改的是**当前笔记本**的结构。
- *   · `notebook`：纯派生，patch 里出现直接忽略（改路径用 notebooks；CLI 会拦下并提示）。
+ * The three derived keys have special semantics, not generic merge:
+ *   · `notebooks`: **wholesale replacement** (deleting a notebook means sending the full map without it).
+ *     When other derived keys are also given, this wins — settings sends stale values from when the page opened.
+ *   · `structure`: effective only when notebooks is not given; changes the **current notebook**'s structure.
+ *   · `notebook`: pure derived; ignored in patches (change paths via notebooks; CLI rejects and explains).
  *
- * 并发：读-合并-写整段持 `CFG_LOCK`，多个进程（多开 DSH / CLI / 设置页）不会丢更新。
- * 给了 `expectStamp` 就先核对文件指纹 —— 设置页拿的是打开页面时的配置，
- * 别人刚切过笔记本就 409，而不是把对方的 active 覆盖回去。
+ * Concurrency: read-merge-write holds `CFG_LOCK` so multiple processes (DSH / CLI / settings) never lose updates.
+ * With `expectStamp`, verify the file fingerprint first — settings holds config from page open;
+ * if someone switched notebooks, return 409 instead of overwriting their active.
  */
 export function writeConfig(patch, workspace = processWorkspace(), opts = {}) {
     return withFileLockSync(CFG_LOCK, () => {
         if (opts.expectStamp && opts.expectStamp !== fileStamp(CFG_FILE))
             throw new ConfigConflictError();
-        // 锁内重读：等锁期间别的进程可能已经写过，不能拿进程内的缓存做合并基线
+        // Re-read inside the lock: another process may have written while waiting; never use in-process cache as merge base
         const current = readConfigFresh(workspace);
         const merged = { ...toDisk(current) };
         for (const [k, v] of Object.entries(patch)) {
@@ -254,7 +255,7 @@ export function writeConfig(patch, workspace = processWorkspace(), opts = {}) {
             if (CONFIG_KEYS.includes(k))
                 merged[k] = v;
         }
-        // 不是对象就当没给（垃圾输入不许把整个笔记本表清空）
+        // Non-object means not provided (garbage input must never wipe the whole notebook map)
         const hasNotebooks = !!patch.notebooks && typeof patch.notebooks === 'object' && !Array.isArray(patch.notebooks);
         const activeRaw = String(merged.active ?? current.active ?? '').trim();
         const active = NOTEBOOK_NAME_RE.test(activeRaw) ? activeRaw : current.active;
@@ -266,8 +267,8 @@ export function writeConfig(patch, workspace = processWorkspace(), opts = {}) {
             notebooks[active] = { ...entry, structure: structureOf(patch.structure, 'flat') };
         }
         const next = normalizeConfig({ ...merged, notebooks, active }, workspace);
-        // archiveDir 是全局项：旧归档目录非空时，任何一本已配置笔记本都不能直接改，
-        // 否则切到那本后旧归档不再被排除，废弃笔记会重新进入检索与统计。
+        // archiveDir is global: when the old archive directory is non-empty, no configured notebook may change it,
+        // or after switching to that notebook the old archive stops being excluded and retired notes re-enter search and stats.
         if (next.archiveDir !== current.archiveDir) {
             const checked = new Set();
             for (const info of notebookInfos(next, workspace)) {
@@ -280,7 +281,7 @@ export function writeConfig(patch, workspace = processWorkspace(), opts = {}) {
                     entries = fs.readdirSync(oldAbs);
                 }
                 catch (err) {
-                    // 只有目录不存在才放行；没权限 / 路径类型异常都失败关闭，不能猜它是空的。
+                    // Only allow when directory does not exist; permission / path-type errors fail closed, never assume empty.
                     if (err.code === 'ENOENT')
                         continue;
                     throw err;
@@ -295,29 +296,29 @@ export function writeConfig(patch, workspace = processWorkspace(), opts = {}) {
         return next;
     });
 }
-/** 配置文件的当前指纹（设置页用它做乐观并发：GET 拿 stamp，POST 带回） */
+/** Current config file fingerprint (optimistic concurrency for settings: GET returns stamp, POST sends it back) */
 export function configStamp() {
     return fileStamp(CFG_FILE);
 }
-/** 设置页保存时发现配置被别处改过 —— 调用方翻成 409 + 最新配置 */
+/** Settings save found config changed elsewhere — caller translates to 409 + latest config */
 export class ConfigConflictError extends Error {
     constructor() {
-        super('配置已被其他会话或 CLI 修改');
+        super('Config was modified by another session or the CLI');
         this.name = 'ConfigConflictError';
     }
 }
 /**
- * archiveDir 从「空目录 / 不存在」改成别的值时被拒。
- * 不是技术限制，是不让「改一个字符串」静默把旧归档放回检索：插件不迁移文件。
+ * Rejected when changing archiveDir away from an empty / nonexistent directory.
+ * Not a technical limit: changing one string must not silently put the old archive back in search; the plugin does not move files.
  */
 export class ArchiveDirChangeError extends Error {
     constructor(oldDir, newDir, absPath, count) {
-        super(`archiveDir 从 "${oldDir}" 改成 "${newDir}" 被拒绝：旧归档目录 ${absPath} 里还有 ${count} 项。\n` +
-            '旧归档不会自动迁移，改完会让废弃笔记重新进入检索 —— 先手动迁移，或保持原值。');
+        super(`Changing archiveDir from "${oldDir}" to "${newDir}" was rejected: old archive directory ${absPath} still has ${count} item(s).\n` +
+            'Old archives are not migrated automatically, and changing this returns retired notes to search — migrate manually first or keep the old value.');
         this.name = 'ArchiveDirChangeError';
     }
 }
-/** 锁内用的干净读取：不吃 configCache，合并基线必须是磁盘上的现状 */
+/** Fresh read inside lock: bypasses configCache; merge base must be current disk state */
 function readConfigFresh(workspace) {
     return normalizeConfig(readJson(CFG_FILE, {}), workspace);
 }

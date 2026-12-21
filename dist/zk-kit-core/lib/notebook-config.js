@@ -1,15 +1,15 @@
 /**
- * `.zk/config.toml` 的 group 只读解析。
+ * Read-only parser for groups in `.zk/config.toml`.
  *
- * 为什么自己解析而不是引入 TOML 依赖：
- *   · 我们只关心 `[group."name"]` 的 `paths` / `template` 与它前面的注释；
- *   · 写回只做「替换 plugin-owned group 的 paths 行 / 组头改名」，用正则逐行改比
- *     整份 TOML 序列化安全 —— 不会把用户的注释、顺序、自定义键重排掉。
+ * Why parse ourselves instead of adding a TOML dependency:
+ *   · We only care about `[group."name"]`'s `paths` / `template` and the comment before it;
+ *   · Writes only do "replace plugin-owned group paths lines / rename group header"; regex line edits are safer
+ *     than serializing the whole TOML — user comments, order, and custom keys are never rearranged.
  *
- * 约定：**解析不了就返回 null，绝不猜**。调用方把 null 当作「缺失 / 需要修」，
- * 而不是按半份结果去改文件。
+ * Rule: **if it cannot be parsed, return null; never guess**. Callers treat null as "missing / needs repair",
+ * never modifying files based on a partial parse.
  */
-/** `[group."name"]` / `[group.'name']` / `[group.bare]` 的组头（允许行尾注释） */
+/** Group headers `[group."name"]` / `[group.'name']` / `[group.bare]` (trailing comments allowed) */
 const GROUP_HEADER = /^\s*\[group\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))(?:\.(note|extra))?\]\s*(?:#.*)?$/;
 function arrayOf(raw) {
     const text = raw.trim();
@@ -31,7 +31,7 @@ function arrayOf(raw) {
         i++;
         const start = i;
         while (i < inner.length && inner[i] !== quote) {
-            // 双引号字符串里的转义只支持 \"；单引号是 TOML 字面量，没有转义
+            // Double-quoted strings only support \" escapes; single quotes are TOML literals with no escapes
             if (quote === '"' && inner[i] === '\\')
                 i++;
             i++;
@@ -48,7 +48,7 @@ function arrayOf(raw) {
     }
     return items;
 }
-/** 值 → 单行原始值（去掉行尾注释；引号里的 # 不算注释） */
+/** Value → single-line raw value (strip trailing comment; # inside quotes is not a comment) */
 function valueOf(line) {
     let quote = '';
     for (let i = 0; i < line.length; i++) {
@@ -71,7 +71,7 @@ function valueOf(line) {
     }
     return line.trim();
 }
-/** 解析整份 config.toml，返回 名字 → GroupBlock（同名重复时保留 duplicate 标记） */
+/** Parse the whole config.toml and return name → GroupBlock (keeps duplicate flag on repeated names) */
 export function parseGroupBlocks(text) {
     const blocks = new Map();
     const comments = [];
@@ -91,14 +91,14 @@ export function parseGroupBlocks(text) {
                 section = 'base';
             }
             else {
-                // 子表必须跟在同名 base 后面；找不到就当没看见（TOML 本身也不合法）
+                // Subtable must follow same-named base; ignore when missing (invalid TOML anyway)
                 current = blocks.get(name) ?? null;
                 section = current ? sub : null;
             }
             comments.length = 0;
             continue;
         }
-        if (/^\s*\[/.test(line)) { // 其它 section：结束当前 group，但保留注释缓冲给下一段
+        if (/^\s*\[/.test(line)) { // Other section: end current group but keep comment buffer for next block
             current = null;
             section = null;
             comments.length = 0;
@@ -117,7 +117,7 @@ export function parseGroupBlocks(text) {
             comments.length = 0;
             continue;
         }
-        // 重复 group：TOML 本身不合法，后续键一律不采信（保持 paths/template = null）
+        // Duplicate group: invalid TOML; ignore following keys (keep paths/template = null)
         if (current.duplicate) {
             comments.length = 0;
             continue;
@@ -146,15 +146,15 @@ function unquote(value) {
     }
     return null;
 }
-/** 组头是否是 dsh-zdiary-kit 自己写的（有它才允许 `--fix` 改） */
+/** Whether the group header was written by dsh-zdiary-kit (only these may be changed by `--fix`) */
 export function isPluginOwned(block) {
     return !!block.comment && block.comment.includes('dsh-zdiary-kit');
 }
 /**
- * zk 实际用于归组的路径。没写 `paths` 等价于 `[名字]`（zk 生成的 config 注释原话：
- * "Omitting `paths` is equivalent to providing a single path equal to the name of the group"），
- * 所以缺键不是「没有路径」，而是按同名目录占着 —— 冲突判断必须算上它。
- * 解析失败 / 重复组返回 null（没有可信路径，不猜）。
+ * Paths zk actually uses for grouping. Omitting `paths` is equivalent to `[name]` (verbatim from zk-generated
+ * config comments: "Omitting `paths` is equivalent to providing a single path equal to the name of the group"),
+ * so a missing key does not mean "no path" but occupies a same-named directory — conflict checks must include it.
+ * Parse failure / duplicate group returns null (no trustworthy paths, no guessing).
  */
 export function effectivePaths(block) {
     if (block.duplicate)
@@ -163,22 +163,22 @@ export function effectivePaths(block) {
         return block.paths;
     return block.pathsState === 'absent' ? [block.name] : null;
 }
-/** 路径归一化：`./notes/` 与 `notes` 是同一个目录 */
+/** Normalize path: `./notes/` and `notes` are the same directory */
 export function normGroupPath(rel) {
     const clean = rel.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/+/g, '/').replace(/\/+$/, '');
     return clean === '.' ? '' : clean;
 }
 /**
- * 两条路径是不是同一个目录（`./notes/` 与 `notes` 算同一个）。
+ * Whether two paths are the same directory (`./notes/` and `notes` are equal).
  *
- * 只认「完全一样」：父子目录是**合法**的 —— zk 0.15 按最具体的路径归组，
- * `notes` 与 `notes/concepts` 共存时，子目录里的笔记走后者（真机验证过）。
- * 只有两条路径一模一样时，zk 命中哪个 group 就只剩实现细节了（实测：先定义的那个赢）。
+ * Exact match only: parent/child directories are **valid** — zk 0.15 groups by most specific path,
+ * so `notes` and `notes/concepts` coexist, with notes in the subdirectory using the latter (verified on a real install).
+ * Only identical paths make group selection an implementation detail (observed: the first definition wins).
  */
 export function sameGroupPath(a, b) {
     return normGroupPath(a) === normGroupPath(b);
 }
-/** 两组 paths 是否一致（顺序无关；null 一律不一致） */
+/** Whether two path lists match (order-insensitive; null never matches) */
 export function samePaths(actual, expected) {
     if (!actual || actual.length !== expected.length)
         return false;

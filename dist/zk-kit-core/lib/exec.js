@@ -1,16 +1,16 @@
-/** 起子进程（zk / tar），带超时、abort、stdin 输入；错误统一成 ZkExecError。 */
+/** Spawn child processes (zk / tar) with timeout, abort, and stdin input; normalize errors as ZkExecError. */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 /**
- * 成本表用的进程内计数（scripts/bench.ts）：起了几次子进程、子进程回了多少字节。
- * 生产路径只多两次整数加法，没有其它影响；bench 在每次用例前清零。
+ * In-process counters for the cost table (scripts/bench.ts): how many child processes were spawned and
+ * how many bytes they returned. The production path only adds two integer additions; bench resets before each case.
  */
 export const execStats = { calls: 0, bytes: 0 };
 export class ExecError extends Error {
     code;
     stderr;
-    /** 被我们自己的超时 / abort 杀掉（不是子进程自己退出）—— 建索引超时要靠它区分 */
+    /** Killed by our own timeout / abort (not exiting on its own) — used to detect indexing timeouts */
     killed;
     constructor(message, code, stderr, killed = false) {
         super(message);
@@ -20,7 +20,7 @@ export class ExecError extends Error {
         this.killed = killed;
     }
 }
-/** 跑一个可执行文件，返回 { code, stdout, stderr }；ENOENT / 超时会 throw */
+/** Run an executable and return { code, stdout, stderr }; throws on ENOENT / timeout */
 export function run(exe, args, opts = {}) {
     return new Promise((resolve, reject) => {
         const child = execFile(exe, args, {
@@ -54,7 +54,7 @@ export function run(exe, args, opts = {}) {
         }
     });
 }
-/** PATH 里找可执行文件（Windows 认 PATHEXT） */
+/** Find an executable on PATH (Windows respects PATHEXT) */
 export function findOnPath(name) {
     const raw = process.env.PATH ?? '';
     const exts = process.platform === 'win32'
@@ -70,7 +70,7 @@ export function findOnPath(name) {
                 if (st.isFile())
                     return candidate;
             }
-            catch { /* 下一个 */ }
+            catch { /* try next */ }
         }
     }
     return null;
